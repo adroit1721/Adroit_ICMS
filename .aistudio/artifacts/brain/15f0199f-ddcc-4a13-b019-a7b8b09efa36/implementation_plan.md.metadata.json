@@ -1,0 +1,6 @@
+{
+  "summary":  "Revised implementation plan adding the Bangladeshi Secondary School Board-Style Academic Transcript as a new native built-in Marksheet Preset alongside the Native Custom Table & A4 Layout Builder, Document Studio Visual Letter & Table Builder, Reusable Named Preset Library, and complete removal of the Word (.docx) parser.",
+  "updatedAt":  "2026-12-03T13:08:07.642647359Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}
