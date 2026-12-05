@@ -547,7 +547,7 @@ export default function TeacherDashboardPage() {
   const assignedClassObj = findAcademicClassForContext(
     academicClasses,
     assignedClassInfo?.className || '',
-    assignedExam?.academicYear || instituteRules?.activeAcademicYear,
+    currentExam?.academicYear || instituteRules?.activeAcademicYear,
     instituteRules
   );
   const assignedClassGroups = getClassSelectableGroups(assignedClassObj);

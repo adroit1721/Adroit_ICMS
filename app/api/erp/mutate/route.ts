@@ -2185,7 +2185,6 @@ export async function POST(req: NextRequest) {
         }
 
         // Also ensure target session is recorded in instituteRules.academicSessions
-        const currentSettings = await ensureSettingsDoc(db);
         const sessions = currentSettings.instituteRules.academicSessions || [];
         if (!sessions.some((s) => s.year === toYear)) {
           const updatedSessions = [
