@@ -1,6 +1,0 @@
-{
-  "summary": "Senior full-stack architecture and implementation plan covering (1) network resilience and persistent school logo loading, (2) safe session-scoped Class/Section/Group customization for upcoming academic sessions without breaking active cohorts, (3) atomic Bulk Student Delete with financial and exam ledger protection, and (4) Split Export Register overhaul fixing PDF generation and upgrading Excel (.xlsx) and Word exports—strictly excluding Admission workflows and enforcing full regression protection across all ERP modules.",
-  "updatedAt": "2026-12-04T17:02:58.191622907Z",
-  "requestFeedback": true,
-  "userFacing": true
-}

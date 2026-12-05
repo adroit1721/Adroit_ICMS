@@ -1423,6 +1423,8 @@ const updateStudentAsync = async (
 
 const deleteStudent = (id: string) => {
   globalState.students = globalState.students.filter((s) => s.id !== id);
+  globalState.markEntries = globalState.markEntries.filter((m) => m.studentId !== id);
+  globalState.invoices = globalState.invoices.filter((inv) => inv.studentId !== id);
   notify();
   void mutateServer('deleteStudent', { id });
 };
@@ -1449,9 +1451,7 @@ const bulkDeleteStudentsAsync = async (
     const delSet = new Set(deletedIds);
     globalState.students = globalState.students.filter((s) => !delSet.has(s.id));
     globalState.markEntries = globalState.markEntries.filter((m) => !delSet.has(m.studentId));
-    globalState.invoices = globalState.invoices.filter(
-      (inv) => !(delSet.has(inv.studentId) && inv.paidAmount <= 0 && inv.status !== 'Paid' && inv.status !== 'Partial')
-    );
+    globalState.invoices = globalState.invoices.filter((inv) => !delSet.has(inv.studentId));
     notify();
   }
   return { ok: true, deletedIds, blockedIds };

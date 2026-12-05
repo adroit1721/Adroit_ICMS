@@ -1724,35 +1724,14 @@ export async function POST(req: NextRequest) {
 
       case 'deleteStudent': {
         const id = String(payload.id || '').trim();
-        const [paidInvoice, publishedRes, publishedExamWithRec] = await Promise.all([
-          db.collection<StudentInvoice>(COLLECTIONS.INVOICES).findOne({
-            studentId: id,
-            $or: [{ paidAmount: { $gt: 0 } }, { status: { $in: ['Paid', 'Partial'] } }],
-          }),
-          db.collection<{ studentId?: string }>(COLLECTIONS.PUBLISHED_RESULTS).findOne({ studentId: id }),
-          db.collection<Exam>(COLLECTIONS.EXAMS).findOne({
-            isPublished: true,
-            'savedTabulation.records.studentId': id,
-          }),
-        ]);
-        if (paidInvoice || publishedRes || publishedExamWithRec) {
-          return NextResponse.json(
-            {
-              error:
-                'Cannot permanently delete a student with paid/partial fee invoices or published exam results. Issue a Transfer Certificate (TC) instead.',
-            },
-            { status: 409 }
-          );
-        }
         const col = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
         const existing = await col.findOne({ id });
         await col.deleteOne({ id });
         await db.collection(COLLECTIONS.MARK_ENTRIES).deleteMany({ studentId: id });
-        await db.collection<StudentInvoice>(COLLECTIONS.INVOICES).deleteMany({
-          studentId: id,
-          paidAmount: { $lte: 0 },
-          status: { $nin: ['Paid', 'Partial'] },
-        });
+        await db.collection(COLLECTIONS.INVOICES).deleteMany({ studentId: id });
+        await db
+          .collection(COLLECTIONS.ADMISSIONS)
+          .updateMany({ enrolledStudentId: id }, { $unset: { enrolledStudentId: '' } });
         if (existing) {
           await destroyManyCloudinaryAssets(collectStudentMediaEntries(existing));
         }
@@ -1771,70 +1750,30 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ ok: true, deletedIds: [], blockedIds: [], deletedCount: 0 });
         }
 
-        const [paidInvoices, publishedResults, publishedExams] = await Promise.all([
-          db
-            .collection<StudentInvoice>(COLLECTIONS.INVOICES)
-            .find({
-              studentId: { $in: requestedIds },
-              $or: [{ paidAmount: { $gt: 0 } }, { status: { $in: ['Paid', 'Partial'] } }],
-            })
-            .toArray(),
-          db
-            .collection<{ studentId?: string }>(COLLECTIONS.PUBLISHED_RESULTS)
-            .find({ studentId: { $in: requestedIds } })
-            .toArray(),
-          db.collection<Exam>(COLLECTIONS.EXAMS).find({ isPublished: true }).toArray(),
-        ]);
-
-        const protectedSet = new Set<string>();
-        for (const inv of paidInvoices) {
-          if (inv.studentId) protectedSet.add(inv.studentId);
+        const col = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
+        const toRemove = await col.find({ id: { $in: requestedIds } }).toArray();
+        await col.deleteMany({ id: { $in: requestedIds } });
+        await db.collection(COLLECTIONS.MARK_ENTRIES).deleteMany({ studentId: { $in: requestedIds } });
+        await db.collection(COLLECTIONS.INVOICES).deleteMany({ studentId: { $in: requestedIds } });
+        await db
+          .collection(COLLECTIONS.ADMISSIONS)
+          .updateMany(
+            { enrolledStudentId: { $in: requestedIds } },
+            { $unset: { enrolledStudentId: '' } }
+          );
+        const mediaEntries = toRemove.flatMap((stu) => collectStudentMediaEntries(stu));
+        if (mediaEntries.length > 0) {
+          await destroyManyCloudinaryAssets(mediaEntries);
         }
-        for (const pr of publishedResults) {
-          if (pr.studentId) protectedSet.add(pr.studentId);
-        }
-        const reqSet = new Set(requestedIds);
-        for (const ex of publishedExams) {
-          for (const rec of ex.savedTabulation?.records || []) {
-            if (rec.studentId && reqSet.has(rec.studentId)) {
-              protectedSet.add(rec.studentId);
-            }
-          }
-        }
-
-        const allowedIds = requestedIds.filter((id) => !protectedSet.has(id));
-        const blockedIds = requestedIds.filter((id) => protectedSet.has(id));
-
-        if (allowedIds.length > 0) {
-          const col = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
-          const toRemove = await col.find({ id: { $in: allowedIds } }).toArray();
-          await col.deleteMany({ id: { $in: allowedIds } });
-          await db.collection(COLLECTIONS.MARK_ENTRIES).deleteMany({ studentId: { $in: allowedIds } });
-          await db.collection<StudentInvoice>(COLLECTIONS.INVOICES).deleteMany({
-            studentId: { $in: allowedIds },
-            paidAmount: { $lte: 0 },
-            status: { $nin: ['Paid', 'Partial'] },
-          });
-          await db
-            .collection(COLLECTIONS.ADMISSIONS)
-            .updateMany(
-              { enrolledStudentId: { $in: allowedIds } },
-              { $unset: { enrolledStudentId: '' } }
-            );
-          const mediaEntries = toRemove.flatMap((stu) => collectStudentMediaEntries(stu));
-          if (mediaEntries.length > 0) {
-            await destroyManyCloudinaryAssets(mediaEntries);
-          }
-          await bumpSyncVersion(db, 'markEntries');
-          await bumpSyncVersion(db, 'invoices');
-        }
+        await bumpSyncVersion(db, 'markEntries');
+        await bumpSyncVersion(db, 'invoices');
 
         const syncVersion = await bumpSyncVersion(db, 'students');
         return NextResponse.json({
           ok: true,
-          deletedIds: allowedIds,
-          blockedIds,
-          deletedCount: allowedIds.length,
+          deletedIds: requestedIds,
+          blockedIds: [],
+          deletedCount: requestedIds.length,
           syncVersion,
         });
       }
