@@ -1,4 +1,4 @@
-import {
+import type {
   AcademicClass,
   AcademicGroup,
   AcademicSessionItem,
@@ -6,6 +6,7 @@ import {
   ClassRoutinePeriod,
   CustomSubjectComponent,
   Exam,
+  GenderType,
   InstituteRules,
   ParallelRoutineSession,
   ShiftType,
@@ -13,52 +14,511 @@ import {
   Subject,
   SubjectComponent,
   Teacher,
-  GenderType,
 } from './types';
 
-export function sortSubjectsByOrder<T extends Pick<Subject, 'order' | 'code' | 'name'>>(
-  list: T[]
-): T[] {
-  return [...list].sort((a, b) => {
-    const orderA = typeof a.order === 'number' && Number.isFinite(a.order) ? a.order : 9999;
-    const orderB = typeof b.order === 'number' && Number.isFinite(b.order) ? b.order : 9999;
-    if (orderA !== orderB) return orderA - orderB;
-    const codeCmp = (a.code || '').localeCompare(b.code || '', undefined, {
-      numeric: true,
-      sensitivity: 'base',
+export function normalizeCycleKey(value?: string | null): string {
+  return String(value || '')
+    .trim()
+    .replace(/[–—]/g, '-')
+    .replace(/\s*-\s*/g, '-')
+    .toLowerCase();
+}
+
+export function isCollegeClassName(className?: string | null): boolean {
+  const s = String(className || '').trim();
+  if (!s) return false;
+  return /(class\s*1[12]\b|hsc|\bxi\b|\bxii\b|eleven|twelve|intermediate)/i.test(s);
+}
+
+export function isHscYear2ClassName(className?: string | null): boolean {
+  const s = String(className || '').trim();
+  if (!s) return false;
+  return /(class\s*12\b|hsc\s*(2|ii|2nd|second)|2nd\s*year|\bxii\b|twelve)/i.test(s);
+}
+
+export function getWingVisibility(rules?: InstituteRules | null): {
+  showSchool: boolean;
+  showCollege: boolean;
+} {
+  if (!rules?.enabledWings) {
+    return { showSchool: true, showCollege: true };
+  }
+  return {
+    showSchool: rules.enabledWings.school !== false,
+    showCollege: rules.enabledWings.college !== false,
+  };
+}
+
+export function classMatchesEnabledWings(
+  cls: Pick<AcademicClass, 'name'> | string,
+  rules?: InstituteRules | null
+): boolean {
+  const name = typeof cls === 'string' ? cls : cls?.name || '';
+  const { showSchool, showCollege } = getWingVisibility(rules);
+  if (!showSchool && !showCollege) return true;
+  return isCollegeClassName(name) ? showCollege : showSchool;
+}
+
+export function getInstituteAcademicSessions(rules?: InstituteRules | null): AcademicSessionItem[] {
+  const activeYr = String(rules?.activeAcademicYear || new Date().getFullYear()).trim();
+  const rawList = Array.isArray(rules?.academicSessions) ? rules.academicSessions : [];
+  const byYear = new Map<string, AcademicSessionItem>();
+
+  for (const item of rawList) {
+    const yr = String(item?.year || '').trim();
+    if (!yr) continue;
+    byYear.set(yr, {
+      ...item,
+      year: yr,
+      isCurrent: yr === activeYr || Boolean(item.isCurrent),
+      status: item.status || (yr === activeYr ? 'active' : 'upcoming'),
     });
-    if (codeCmp !== 0) return codeCmp;
-    return (a.name || '').localeCompare(b.name || '');
+  }
+
+  if (activeYr && !byYear.has(activeYr)) {
+    byYear.set(activeYr, {
+      year: activeYr,
+      isCurrent: true,
+      status: 'active',
+      description: `Academic Year ${activeYr}`,
+    });
+  }
+
+  return Array.from(byYear.values()).sort((a, b) =>
+    b.year.localeCompare(a.year, undefined, { numeric: true })
+  );
+}
+
+export function resolveDefaultBatchCycle(
+  className: string,
+  rules?: InstituteRules | null,
+  clsObj?: Pick<AcademicClass, 'name' | 'activeCycle' | 'intakeYear' | 'cycleType'> | null
+): string {
+  const explicit = String(clsObj?.activeCycle || clsObj?.intakeYear || '').trim();
+  if (explicit) return explicit;
+  if (isCollegeClassName(className)) {
+    if (isHscYear2ClassName(className)) {
+      return (
+        String(rules?.hscYear2Session || '').trim() ||
+        String(rules?.activeCollegeSession || '').trim() ||
+        '2025-2026'
+      );
+    }
+    return (
+      String(rules?.hscYear1Session || '').trim() ||
+      String(rules?.activeCollegeSession || '').trim() ||
+      '2025-2026'
+    );
+  }
+  return String(rules?.activeAcademicYear || new Date().getFullYear()).trim();
+}
+
+export function resolveClassEffectiveCycle(
+  cls?: Pick<AcademicClass, 'name' | 'activeCycle' | 'intakeYear' | 'cycleType'> | null,
+  rules?: InstituteRules | null
+): string {
+  if (!cls) return resolveDefaultBatchCycle('', rules, null);
+  return resolveDefaultBatchCycle(cls.name, rules, cls);
+}
+
+export function findAcademicClassForContext<
+  T extends Pick<AcademicClass, 'name'> &
+    Partial<Pick<AcademicClass, 'id' | 'order' | 'activeCycle' | 'intakeYear' | 'cycleType'>>,
+>(
+  classes: T[],
+  className?: string | null,
+  targetCycle?: string | null,
+  rules?: InstituteRules | null
+): T | undefined {
+  const cleanName = String(className || '').trim().toLowerCase();
+  if (!cleanName) return undefined;
+
+  const nameMatches = classes.filter(
+    (c) => String(c.name || '').trim().toLowerCase() === cleanName
+  );
+  if (nameMatches.length === 0) return undefined;
+  if (nameMatches.length === 1) return nameMatches[0];
+
+  const desiredKey = normalizeCycleKey(
+    targetCycle || resolveDefaultBatchCycle(className || '', rules, null)
+  );
+  if (desiredKey) {
+    const exactCycle = nameMatches.find(
+      (c) =>
+        normalizeCycleKey(c.activeCycle || c.intakeYear || resolveClassEffectiveCycle(c, rules)) ===
+        desiredKey
+    );
+    if (exactCycle) return exactCycle;
+  }
+
+  const fallbackActiveKey = normalizeCycleKey(resolveDefaultBatchCycle(className || '', rules, null));
+  if (fallbackActiveKey) {
+    const activeMatch = nameMatches.find(
+      (c) =>
+        normalizeCycleKey(c.activeCycle || c.intakeYear || resolveClassEffectiveCycle(c, rules)) ===
+        fallbackActiveKey
+    );
+    if (activeMatch) return activeMatch;
+  }
+
+  return nameMatches[0];
+}
+
+export function deduplicateClassesByName<
+  T extends Pick<AcademicClass, 'name'> &
+    Partial<Pick<AcademicClass, 'id' | 'order' | 'activeCycle' | 'intakeYear' | 'cycleType'>>,
+>(
+  classes: T[],
+  preferredCycle?: string | null,
+  rules?: InstituteRules | null
+): T[] {
+  const byName = new Map<string, T[]>();
+  for (const cls of classes) {
+    const key = String(cls.name || '').trim().toLowerCase();
+    if (!key) continue;
+    const arr = byName.get(key) || [];
+    arr.push(cls);
+    byName.set(key, arr);
+  }
+
+  const chosen: T[] = [];
+  for (const [, list] of byName.entries()) {
+    if (list.length === 1) {
+      chosen.push(list[0]);
+      continue;
+    }
+    const desired = preferredCycle
+      ? normalizeCycleKey(preferredCycle)
+      : normalizeCycleKey(resolveDefaultBatchCycle(list[0].name, rules, null));
+    const exact =
+      (desired &&
+        list.find(
+          (c) =>
+            normalizeCycleKey(c.activeCycle || c.intakeYear || resolveClassEffectiveCycle(c, rules)) ===
+            desired
+        )) ||
+      list[0];
+    chosen.push(exact);
+  }
+
+  return chosen.sort((a, b) => {
+    const ao = a.order ?? 999;
+    const bo = b.order ?? 999;
+    if (ao !== bo) return ao - bo;
+    return String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true });
   });
 }
 
-export function isSubjectComponentEnabled(
-  comp?: Pick<SubjectComponent, 'enabled' | 'fullMarks'>
+export function classSupportsGroups(cls?: Partial<AcademicClass> | null): boolean {
+  if (!cls) return false;
+  if (cls.hasGroups === false) return false;
+  if (cls.hasGroups === true) return true;
+  return Array.isArray(cls.groups) && cls.groups.some((g) => g !== 'General');
+}
+
+export function getClassSelectableGroups(cls?: Partial<AcademicClass> | null): AcademicGroup[] {
+  if (!cls || !classSupportsGroups(cls)) return ['General'];
+  const nonGeneral = (cls.groups || []).filter((g) => g !== 'General');
+  if (nonGeneral.length > 0) return nonGeneral;
+  return ['Science', 'Business Studies', 'Humanities'];
+}
+
+export function getEffectiveSectionsForClassGroup(
+  cls?: Partial<AcademicClass> | null,
+  group?: AcademicGroup | 'All' | string | null
+): string[] {
+  if (!cls) return ['Common'];
+  if (cls.hasSections === false) return ['Common'];
+
+  if (
+    cls.sectionMode === 'per-group' &&
+    group &&
+    group !== 'All' &&
+    cls.groupSections &&
+    Array.isArray(cls.groupSections[group as AcademicGroup]) &&
+    cls.groupSections[group as AcademicGroup]!.length > 0
+  ) {
+    return cls.groupSections[group as AcademicGroup]!;
+  }
+
+  if (Array.isArray(cls.sections) && cls.sections.length > 0) {
+    return cls.sections;
+  }
+  return ['Common'];
+}
+
+export function isSingleBatchCohort(sections?: string[] | null): boolean {
+  if (!sections || sections.length === 0) return true;
+  return sections.length === 1 && sections[0] === 'Common';
+}
+
+export function formatGroupSectionDisplay(
+  group?: AcademicGroup | string | null,
+  sectionName?: string | null
+): string {
+  const cleanGrp = String(group || '').trim();
+  const cleanSec = String(sectionName || '').trim();
+  const showGrp = Boolean(cleanGrp && cleanGrp !== 'General' && cleanGrp !== 'All');
+  const showSec = Boolean(cleanSec && cleanSec !== 'Common' && cleanSec !== 'ALL');
+
+  if (showGrp && showSec) return `${cleanGrp} · Section ${cleanSec}`;
+  if (showGrp) return cleanGrp;
+  if (showSec) return `Section ${cleanSec}`;
+  return 'Combined';
+}
+
+export function formatInstituteSessionBanner(rules?: InstituteRules | null): string {
+  const { showSchool, showCollege } = getWingVisibility(rules);
+  const schoolYr = String(rules?.activeAcademicYear || new Date().getFullYear()).trim();
+  const collegeSess = String(
+    rules?.hscYear1Session || rules?.activeCollegeSession || `${schoolYr}–${Number(schoolYr) + 1 || ''}`
+  ).trim();
+
+  if (showSchool && showCollege) {
+    return `Academic Year ${schoolYr} · College Session ${collegeSess}`;
+  }
+  if (showCollege) {
+    return `College Session ${collegeSess}`;
+  }
+  return `Academic Year ${schoolYr}`;
+}
+
+export function formatDateDDMMYYYY(raw?: string | Date | null): string {
+  if (!raw) return '—';
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) return '—';
+    const d = String(raw.getDate()).padStart(2, '0');
+    const m = String(raw.getMonth() + 1).padStart(2, '0');
+    const y = raw.getFullYear();
+    return `${d}-${m}-${y}`;
+  }
+  const s = String(raw).trim();
+  if (!s) return '—';
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[3].padStart(2, '0')}-${isoMatch[2].padStart(2, '0')}-${isoMatch[1]}`;
+  }
+  const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmyMatch) {
+    return `${dmyMatch[1].padStart(2, '0')}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[3]}`;
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    const d = String(parsed.getDate()).padStart(2, '0');
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const y = parsed.getFullYear();
+    return `${d}-${m}-${y}`;
+  }
+  return s;
+}
+
+export function toTimeInput24h(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const match24 = s.match(/^(\d{1,2}):(\d{2})$/);
+  if (match24) {
+    const hh = Math.min(23, Math.max(0, Number(match24[1])));
+    const mm = Math.min(59, Math.max(0, Number(match24[2])));
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+  const match12 = s.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (match12) {
+    let hh = Number(match12[1]);
+    const mm = Math.min(59, Math.max(0, Number(match12[2])));
+    const mer = match12[3].toUpperCase();
+    if (mer === 'PM' && hh < 12) hh += 12;
+    if (mer === 'AM' && hh === 12) hh = 0;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+  return '';
+}
+
+export function formatTime12h(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/\b(AM|PM)\b/i.test(s)) return s;
+  const match24 = s.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match24) return s;
+  const h24 = Number(match24[1]);
+  const mm = match24[2];
+  const mer = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, '0')}:${mm} ${mer}`;
+}
+
+export function getSubjectGroups(sub: Pick<Subject, 'group' | 'applicableGroups'>): AcademicGroup[] {
+  if (Array.isArray(sub.applicableGroups) && sub.applicableGroups.length > 0) {
+    return sub.applicableGroups;
+  }
+  return [sub.group || 'General'];
+}
+
+export function subjectAppliesToGroup(
+  sub: Pick<Subject, 'group' | 'applicableGroups'>,
+  group?: AcademicGroup | 'All' | string | null
 ): boolean {
-  if (!comp) return false;
-  if (typeof comp.enabled === 'boolean') {
-    return comp.enabled && comp.fullMarks > 0;
-  }
-  return comp.fullMarks > 0;
+  if (!group || group === 'All') return true;
+  const groups = getSubjectGroups(sub);
+  if (groups.includes('General')) return true;
+  return groups.includes(group as AcademicGroup);
 }
 
-export function getEffectiveConversionPercent(conversionPercent?: number): number {
-  if (typeof conversionPercent === 'number' && Number.isFinite(conversionPercent)) {
-    return Math.min(100, Math.max(1, conversionPercent));
-  }
-  return 100;
+export function formatSubjectGroupsLabel(
+  sub: Pick<Subject, 'group' | 'applicableGroups'>
+): string {
+  const groups = getSubjectGroups(sub);
+  if (groups.includes('General')) return 'All Groups';
+  return groups
+    .map((g) => (g === 'Business Studies' ? 'Business' : g))
+    .join(', ');
 }
 
-export function calcConvertedMark(rawMarks: number, conversionPercent?: number): number {
+export function isStudentGenderEligibleForSubject(
+  sub: Pick<Subject, 'genderRestriction'>,
+  gender?: GenderType | string | null
+): boolean {
+  if (sub.genderRestriction === 'Female') {
+    return gender === 'Female';
+  }
+  return true;
+}
+
+export function sortSubjectsByOrder<T extends Pick<Subject, 'order' | 'code' | 'name'>>(
+  subjects: T[]
+): T[] {
+  return [...subjects].sort((a, b) => {
+    const ao = a.order ?? 9999;
+    const bo = b.order ?? 9999;
+    if (ao !== bo) return ao - bo;
+    const codeCmp = String(a.code || '').localeCompare(String(b.code || ''), undefined, {
+      numeric: true,
+    });
+    if (codeCmp !== 0) return codeCmp;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+}
+
+export function subjectAppliesToStudent(
+  sub: Subject,
+  student: Pick<
+    Student,
+    | 'className'
+    | 'group'
+    | 'religionGroup'
+    | 'gender'
+    | 'electiveSubjectIds'
+    | 'optionalFourthSubjectId'
+  >,
+  opts?: { hasExistingMark?: boolean }
+): boolean {
+  if (opts?.hasExistingMark) return true;
+  if (sub.classLevel !== student.className) return false;
+  if (!subjectAppliesToGroup(sub, student.group)) return false;
+  if (!isStudentGenderEligibleForSubject(sub, student.gender)) return false;
+
+  if (sub.religionRestriction) {
+    return sub.religionRestriction === student.religionGroup;
+  }
+
+  if (sub.isCompulsory) return true;
+
+  const electives = student.electiveSubjectIds || [];
+  if (electives.includes(sub.id)) return true;
+  if (student.optionalFourthSubjectId === sub.id) return true;
+
+  return false;
+}
+
+export function getAutoRoutedSubjectsForStudent(
+  subjects: Subject[],
+  student: Pick<Student, 'className' | 'group' | 'religionGroup' | 'gender'>
+): Subject[] {
+  return sortSubjectsByOrder(
+    subjects.filter((s) => {
+      if (s.classLevel !== student.className) return false;
+      if (!subjectAppliesToGroup(s, student.group)) return false;
+      if (!isStudentGenderEligibleForSubject(s, student.gender)) return false;
+      if (s.religionRestriction) {
+        return s.religionRestriction === student.religionGroup;
+      }
+      return Boolean(s.isCompulsory);
+    })
+  );
+}
+
+export function getEligibleMainElectivePool(
+  classLevel: string,
+  group: AcademicGroup,
+  gender: GenderType | undefined,
+  subjects: Subject[]
+): Subject[] {
+  return sortSubjectsByOrder(
+    subjects.filter(
+      (s) =>
+        s.classLevel === classLevel &&
+        !s.isCompulsory &&
+        !s.excludeFromGpa &&
+        !s.religionRestriction &&
+        subjectAppliesToGroup(s, group) &&
+        isStudentGenderEligibleForSubject(s, gender)
+    )
+  );
+}
+
+export function resolveFourthSubjectId(
+  classLevel: string,
+  group: AcademicGroup,
+  gender: GenderType | undefined,
+  subjects: Subject[]
+): string | undefined {
+  const candidates = sortSubjectsByOrder(
+    subjects.filter(
+      (s) =>
+        s.classLevel === classLevel &&
+        s.canBeFourthSubject &&
+        !s.isCompulsory &&
+        !s.religionRestriction &&
+        subjectAppliesToGroup(s, group) &&
+        isStudentGenderEligibleForSubject(s, gender)
+    )
+  );
+  return candidates[0]?.id;
+}
+
+export function getEffectiveConversionPercent(conversionPercent?: number | null): number {
+  const n = Number(conversionPercent);
+  if (!Number.isFinite(n) || n <= 0) return 100;
+  return Math.min(100, Math.max(1, n));
+}
+
+export function calcConvertedMark(
+  rawMarks: number,
+  conversionPercent?: number | null
+): number {
+  const val = Number(rawMarks) || 0;
   const pct = getEffectiveConversionPercent(conversionPercent);
-  const safeRaw = Math.max(0, Number(rawMarks) || 0);
-  if (pct === 100) return Math.round(safeRaw);
-  return Math.round((safeRaw * pct) / 100);
+  if (pct === 100) return val;
+  return Math.round(((val * pct) / 100) * 100) / 100;
+}
+
+export function isSubjectComponentEnabled(comp?: Partial<SubjectComponent> | null): boolean {
+  if (!comp) return false;
+  if (comp.enabled === false) return false;
+  return (Number(comp.fullMarks) || 0) > 0;
+}
+
+export function getActiveSubjectCustomComponents(
+  sub?: Pick<Subject, 'customComponents'> | null
+): CustomSubjectComponent[] {
+  if (!sub || !Array.isArray(sub.customComponents)) return [];
+  return sub.customComponents.filter(
+    (c) => c && c.enabled !== false && (Number(c.fullMarks) || 0) > 0
+  );
 }
 
 export interface ResolvedSubjectCTConfig {
   enabled: boolean;
-  mode: 'subject' | 'legacy-exam' | 'off';
+  mode: 'subject' | 'legacy-exam' | 'none';
   fullMarks: number;
   passMarks: number;
   conversionPercent: number;
@@ -68,54 +528,44 @@ export interface ResolvedSubjectCTConfig {
 }
 
 export function resolveSubjectCTConfig(
-  subject: Pick<Subject, 'components'>,
-  exam?: Pick<Exam, 'enableCT' | 'ctMaxMarks' | 'writtenRatioPercent'>
+  sub: Subject,
+  exam?: Pick<Exam, 'enableCT' | 'ctMaxMarks' | 'writtenRatioPercent'> | null
 ): ResolvedSubjectCTConfig {
-  const subCt = subject.components.ct;
-  if (subCt !== undefined) {
-    if (subCt.enabled && subCt.fullMarks > 0) {
-      const conv = getEffectiveConversionPercent(subCt.conversionPercent);
-      return {
-        enabled: true,
-        mode: 'subject',
-        fullMarks: subCt.fullMarks,
-        passMarks: subCt.passMarks,
-        conversionPercent: conv,
-        effectiveFullMarks: calcConvertedMark(subCt.fullMarks, conv),
-        effectivePassMarks: calcConvertedMark(subCt.passMarks, conv),
-        writtenRatioPercent: 100,
-      };
-    }
+  const ctComp = sub?.components?.ct;
+  if (ctComp && ctComp.enabled !== false && (Number(ctComp.fullMarks) || 0) > 0) {
+    const conv = getEffectiveConversionPercent(ctComp.conversionPercent);
+    const fullMarks = Number(ctComp.fullMarks) || 0;
+    const passMarks = Number(ctComp.passMarks) || 0;
     return {
-      enabled: false,
-      mode: 'off',
-      fullMarks: 0,
-      passMarks: 0,
-      conversionPercent: 100,
-      effectiveFullMarks: 0,
-      effectivePassMarks: 0,
+      enabled: true,
+      mode: 'subject',
+      fullMarks,
+      passMarks,
+      conversionPercent: conv,
+      effectiveFullMarks: calcConvertedMark(fullMarks, conv),
+      effectivePassMarks: calcConvertedMark(passMarks, conv),
       writtenRatioPercent: 100,
     };
   }
 
-  // Backward compatibility for subjects created before Subject-level CT checkbox existed
   if (exam?.enableCT) {
-    const writtenRatio = Math.min(100, Math.max(0, exam.writtenRatioPercent ?? 80));
+    const fullMarks = Number(exam.ctMaxMarks) || 20;
+    const writtenRatioPercent = Number(exam.writtenRatioPercent) || 80;
     return {
       enabled: true,
       mode: 'legacy-exam',
-      fullMarks: exam.ctMaxMarks || 20,
+      fullMarks,
       passMarks: 0,
-      conversionPercent: Math.max(0, 100 - writtenRatio),
-      effectiveFullMarks: 0,
+      conversionPercent: 100,
+      effectiveFullMarks: fullMarks,
       effectivePassMarks: 0,
-      writtenRatioPercent: writtenRatio,
+      writtenRatioPercent,
     };
   }
 
   return {
     enabled: false,
-    mode: 'off',
+    mode: 'none',
     fullMarks: 0,
     passMarks: 0,
     conversionPercent: 100,
@@ -125,729 +575,352 @@ export function resolveSubjectCTConfig(
   };
 }
 
-export function getActiveSubjectCustomComponents(
-  subject: Pick<Subject, 'customComponents'>
-): CustomSubjectComponent[] {
-  return (subject.customComponents || []).filter(
-    (c) => c.enabled && c.fullMarks > 0 && c.label.trim().length > 0
-  );
-}
-
 export function computeSubjectMarksTotals(
   components: Subject['components'],
-  customComponents: CustomSubjectComponent[] = []
+  customComponents?: CustomSubjectComponent[]
 ): { totalFullMarks: number; totalPassMarks: number } {
-  const fixedList = [components.cq, components.mcq, components.practical, components.ct];
   let totalFullMarks = 0;
   let totalPassMarks = 0;
 
-  for (const comp of fixedList) {
-    if (!comp || !isSubjectComponentEnabled(comp)) continue;
-    const conv = getEffectiveConversionPercent(comp.conversionPercent);
-    totalFullMarks += calcConvertedMark(comp.fullMarks, conv);
-    totalPassMarks += calcConvertedMark(comp.passMarks, conv);
+  const stdHeads = [components.cq, components.mcq, components.practical, components.ct];
+  for (const head of stdHeads) {
+    if (!isSubjectComponentEnabled(head) || !head) continue;
+    totalFullMarks += calcConvertedMark(head.fullMarks, head.conversionPercent);
+    totalPassMarks += calcConvertedMark(head.passMarks, head.conversionPercent);
   }
 
-  for (const custom of customComponents) {
-    if (!custom.enabled || custom.fullMarks <= 0 || !custom.label.trim()) continue;
-    const conv = getEffectiveConversionPercent(custom.conversionPercent);
-    totalFullMarks += calcConvertedMark(custom.fullMarks, conv);
-    totalPassMarks += calcConvertedMark(custom.passMarks, conv);
-  }
-
-  return { totalFullMarks, totalPassMarks };
-}
-
-/**
- * Returns the canonical list of academic groups that a subject applies to.
- * Supports multi-group subjects (e.g. General Science 127 for Business Studies + Humanities,
- * or Agriculture 134 / Home Science 151 across Science + Business Studies + Humanities).
- */
-export function getSubjectGroups(
-  sub: Pick<Subject, 'applicableGroups' | 'group'>
-): AcademicGroup[] {
-  if (sub.applicableGroups && sub.applicableGroups.length > 0) {
-    return sub.applicableGroups;
-  }
-  return [sub.group || 'General'];
-}
-
-export function subjectAppliesToGroup(
-  sub: Pick<Subject, 'applicableGroups' | 'group'>,
-  group: AcademicGroup | 'All' | undefined
-): boolean {
-  if (!group || group === 'All') return true;
-  const groups = getSubjectGroups(sub);
-  if (groups.includes('General')) return true;
-  return groups.includes(group);
-}
-
-export function formatSubjectGroupsLabel(
-  sub: Pick<Subject, 'applicableGroups' | 'group'>
-): string {
-  const groups = getSubjectGroups(sub);
-  if (groups.includes('General')) return 'General (All)';
-  return groups.join(' + ');
-}
-
-export function isStudentGenderEligibleForSubject(
-  sub: Subject,
-  gender?: Student['gender']
-): boolean {
-  if (sub.genderRestriction === 'Female' && gender === 'Male') {
-    return false;
-  }
-  return true;
-}
-
-/**
- * Checks whether a Subject applies to a given Student based on:
- * class, multi-group routing, religion restriction, gender restriction (e.g. Female-only Home Science),
- * and student's chosen main electives (`electiveSubjectIds`) + optional 4th subject (`optionalFourthSubjectId`).
- */
-export function subjectAppliesToStudent(
-  sub: Subject,
-  student: Student,
-  options?: { hasExistingMark?: boolean }
-): boolean {
-  if (sub.classLevel !== student.className) return false;
-  if (!subjectAppliesToGroup(sub, student.group)) return false;
-  if (!isStudentGenderEligibleForSubject(sub, student.gender)) {
-    return false;
-  }
-  // Compulsory subjects with no religion restriction apply to every religion including "Other"
-  if (sub.isCompulsory && !sub.religionRestriction) {
-    return true;
-  }
-  if (sub.religionRestriction && sub.religionRestriction !== student.religionGroup) {
-    return false;
-  }
-  if (sub.isCompulsory || sub.religionRestriction) {
-    return true;
-  }
-  // Elective / 4th subject pool
-  const hasConfiguredElectives = Array.isArray(student.electiveSubjectIds);
-  if (hasConfiguredElectives) {
-    return (
-      student.electiveSubjectIds!.includes(sub.id) ||
-      student.optionalFourthSubjectId === sub.id ||
-      Boolean(options?.hasExistingMark)
-    );
-  }
-  // Legacy fallback if student record predates electiveSubjectIds
-  if (student.optionalFourthSubjectId === sub.id || options?.hasExistingMark) {
-    return true;
-  }
-  return !sub.canBeFourthSubject;
-}
-
-/**
- * Returns valid sections for a class and optional academic group.
- */
-export function getEffectiveSectionsForClassGroup(
-  cls: AcademicClass | undefined,
-  group?: AcademicGroup | 'All'
-): string[] {
-  if (!cls) return ['A', 'B'];
-  if (cls.hasGroups === false) {
-    if (cls.hasSections === false) return ['Common'];
-    return cls.sections.length ? cls.sections : ['Common'];
-  }
-
-  if (cls.sectionMode === 'per-group') {
-    if (group && group !== 'All' && group !== 'General') {
-      const grpSecs = cls.groupSections?.[group];
-      return grpSecs && grpSecs.length ? grpSecs : ['Common'];
+  if (Array.isArray(customComponents)) {
+    for (const c of customComponents) {
+      if (!c || c.enabled === false || (Number(c.fullMarks) || 0) <= 0) continue;
+      totalFullMarks += calcConvertedMark(c.fullMarks, c.conversionPercent);
+      totalPassMarks += calcConvertedMark(c.passMarks, c.conversionPercent);
     }
-    const merged = new Set<string>();
-    const targetGroups = cls.groups.filter((g) => g !== 'General');
-    for (const g of targetGroups) {
-      const secs = cls.groupSections?.[g];
-      if (secs && secs.length) {
-        secs.forEach((s) => merged.add(s));
-      } else {
-        merged.add('Common');
-      }
-    }
-    return merged.size > 0 ? Array.from(merged) : ['Common'];
   }
 
-  if (cls.hasSections === false) return ['Common'];
-  return cls.sections.length ? cls.sections : ['Common'];
+  return {
+    totalFullMarks: Math.round(totalFullMarks * 100) / 100,
+    totalPassMarks: Math.round(totalPassMarks * 100) / 100,
+  };
 }
 
-export function isSingleBatchCohort(sections: string[]): boolean {
-  return sections.length <= 1 && (sections[0] === 'Common' || !sections[0]);
-}
-
-export function formatGroupSectionDisplay(
-  group: string | undefined,
-  section: string | undefined
-): string {
-  const sec = section || 'Common';
-  if (!group || group === 'General' || group === 'All') {
-    return sec === 'Common' ? 'Combined' : `Section ${sec}`;
+export function getPeriodParallelSessions(
+  period?: ClassRoutinePeriod | null
+): ParallelRoutineSession[] {
+  if (!period || period.isBreak) return [];
+  if (Array.isArray(period.parallelSessions) && period.parallelSessions.length > 0) {
+    return period.parallelSessions;
   }
-  return sec === 'Common' ? `${group} (Combined)` : `${group} (${sec})`;
+  if (period.isGroupSplit && period.groupSplits) {
+    return Object.entries(period.groupSplits)
+      .filter(([, val]) => Boolean(val?.subjectName))
+      .map(([grp, val], idx) => ({
+        id: `legacy-split-${idx}-${grp}`,
+        subjectName: val!.subjectName,
+        teacherName: val!.teacherName || '',
+        room: val!.room,
+        targetGroups: [grp as AcademicGroup],
+      }));
+  }
+  if (period.subjectName) {
+    return [
+      {
+        id: 'single-slot',
+        subjectName: period.subjectName,
+        teacherName: period.teacherName || '',
+        room: period.room,
+        targetGroups: ['General'],
+      },
+    ];
+  }
+  return [];
 }
 
 export function resolveRoutineDayRow(
-  classRoutines: ClassRoutineDay[],
+  routines: ClassRoutineDay[],
   className: string,
   group: AcademicGroup | 'All' | undefined,
   sectionName: string,
   shift: ShiftType,
   day: string
 ): ClassRoutineDay | undefined {
-  const sameSlot = (r: ClassRoutineDay) =>
-    r.className === className && r.shift === shift && r.day === day;
-
-  if (group && group !== 'All' && group !== 'General') {
-    const exactGrpSec = classRoutines.find(
-      (r) => sameSlot(r) && r.group === group && r.sectionName === sectionName
-    );
-    if (exactGrpSec) return exactGrpSec;
-
-    const grpCommon = classRoutines.find(
-      (r) => sameSlot(r) && r.group === group && r.sectionName === 'Common'
-    );
-    if (grpCommon) return grpCommon;
-  }
-
-  const isCombined = (r: ClassRoutineDay) => !r.group || r.group === 'All';
-
-  const combinedSec = classRoutines.find(
-    (r) => sameSlot(r) && isCombined(r) && r.sectionName === sectionName
+  const dayNorm = day.trim().toLowerCase();
+  const candidates = routines.filter(
+    (r) =>
+      r.className === className &&
+      r.shift === shift &&
+      r.day.trim().toLowerCase() === dayNorm
   );
-  if (combinedSec) return combinedSec;
+  if (candidates.length === 0) return undefined;
 
-  return classRoutines.find(
-    (r) => sameSlot(r) && isCombined(r) && r.sectionName === 'Common'
+  const exactSectionAndGroup = candidates.find(
+    (r) =>
+      r.sectionName === sectionName &&
+      ((group && r.group === group) || (!group && (!r.group || r.group === 'All')))
   );
+  if (exactSectionAndGroup) return exactSectionAndGroup;
+
+  const exactSectionAnyGroup = candidates.find(
+    (r) => r.sectionName === sectionName && (!r.group || r.group === 'All' || r.group === 'General')
+  );
+  if (exactSectionAnyGroup) return exactSectionAnyGroup;
+
+  const commonSectionGroup = candidates.find(
+    (r) => r.sectionName === 'Common' && (!group || !r.group || r.group === 'All' || r.group === group)
+  );
+  if (commonSectionGroup) return commonSectionGroup;
+
+  return candidates.find((r) => r.sectionName === sectionName) || candidates[0];
 }
 
-/**
- * Normalizes a period's parallel sessions (supporting both modern `parallelSessions` and legacy `groupSplits`).
- */
-export function getPeriodParallelSessions(
-  period: ClassRoutinePeriod | undefined
-): ParallelRoutineSession[] {
-  if (!period) return [];
-  if (period.parallelSessions && period.parallelSessions.length > 0) {
-    return period.parallelSessions;
-  }
-  if (period.isGroupSplit && period.groupSplits) {
-    return Object.entries(period.groupSplits)
-      .filter(([, v]) => Boolean(v?.subjectName))
-      .map(([grp, v]) => ({
-        id: `legacy-${grp}`,
-        subjectName: v!.subjectName,
-        teacherName: v!.teacherName,
-        room: v!.room,
-        targetGroups: [grp as AcademicGroup],
-      }));
-  }
-  return [];
-}
-
-/**
- * Resolves a single period for a specific academic group.
- * Handles both `parallelSessions` (e.g. Science gets BGS, Bus+Hum share Gen. Science 127)
- * and legacy `isGroupSplit` / `groupSplits`.
- */
 export function resolveRoutinePeriodForGroup(
   period: ClassRoutinePeriod | undefined,
-  group: AcademicGroup | 'All' | undefined
+  group: AcademicGroup | 'All'
 ): ClassRoutinePeriod | undefined {
   if (!period) return undefined;
-  const parallels = getPeriodParallelSessions(period);
-  if (parallels.length > 0 && group && group !== 'All' && group !== 'General') {
-    const matching = parallels.filter(
+  if (period.isBreak) return period;
+
+  if (Array.isArray(period.parallelSessions) && period.parallelSessions.length > 0) {
+    if (group === 'All') return period;
+    const matching = period.parallelSessions.filter(
       (ps) =>
         ps.targetGroups.length === 0 ||
         ps.targetGroups.includes('General') ||
         ps.targetGroups.includes(group)
     );
+    if (matching.length === 0) return undefined;
     if (matching.length === 1) {
-      const m = matching[0];
       return {
         ...period,
-        subjectName: m.subjectName,
-        teacherName: m.teacherName,
-        room: m.room || period.room,
-        isGroupSplit: false,
-      };
-    }
-    if (matching.length > 1) {
-      return {
-        ...period,
+        subjectName: matching[0].subjectName,
+        teacherName: matching[0].teacherName,
+        room: matching[0].room || period.room,
         parallelSessions: matching,
       };
     }
+    return {
+      ...period,
+      parallelSessions: matching,
+    };
   }
 
-  if (
-    period.isGroupSplit &&
-    group &&
-    group !== 'All' &&
-    group !== 'General' &&
-    period.groupSplits?.[group]
-  ) {
-    const split = period.groupSplits[group]!;
+  if (period.isGroupSplit && period.groupSplits && group !== 'All') {
+    const split = period.groupSplits[group] || period.groupSplits.General;
+    if (!split || !split.subjectName) return undefined;
     return {
       ...period,
       subjectName: split.subjectName,
       teacherName: split.teacherName,
       room: split.room || period.room,
-      isGroupSplit: false,
     };
   }
+
   return period;
 }
 
-/**
- * Resolves a routine period specifically for an individual student (group + religion + enrolled elective/4th subjects).
- */
 export function resolveRoutinePeriodForStudent(
   period: ClassRoutinePeriod | undefined,
-  student: Student,
-  allSubjects: Subject[]
+  student: Pick<
+    Student,
+    'className' | 'group' | 'religionGroup' | 'gender' | 'electiveSubjectIds' | 'optionalFourthSubjectId'
+  >,
+  subjects: Subject[]
 ): ClassRoutinePeriod | undefined {
   if (!period) return undefined;
-  const parallels = getPeriodParallelSessions(period);
-  if (parallels.length === 0) {
-    return resolveRoutinePeriodForGroup(period, student.group);
-  }
+  if (period.isBreak) return period;
 
-  const classSubjects = allSubjects.filter((s) => s.classLevel === student.className);
-
-  const candidates = parallels.filter((ps) => {
-    const groupMatch =
-      ps.targetGroups.length === 0 ||
-      ps.targetGroups.includes('General') ||
-      ps.targetGroups.includes(student.group);
-    if (!groupMatch) return false;
-    if (ps.religionFilter && ps.religionFilter !== student.religionGroup) return false;
-    if (ps.onlyEnrolledStudents) {
-      const normalized = ps.subjectName.toLowerCase();
-      const matchedSub = classSubjects.find(
-        (sub) =>
-          normalized.includes(`(${sub.code.toLowerCase()})`) ||
-          normalized.includes(sub.name.toLowerCase())
-      );
-      if (matchedSub && !subjectAppliesToStudent(matchedSub, student)) {
-        return false;
-      }
-    }
-    return true;
-  });
-
-  if (candidates.length === 0) {
-    return resolveRoutinePeriodForGroup(period, student.group);
-  }
-
-  // Prefer religion-matched or enrolled-subject-specific block over generic combined
-  const best =
-    candidates.find((c) => c.religionFilter === student.religionGroup) ||
-    candidates.find((c) => c.onlyEnrolledStudents) ||
-    candidates[0];
-
-  return {
-    ...period,
-    subjectName: best.subjectName,
-    teacherName: best.teacherName,
-    room: best.room || period.room,
-    isGroupSplit: false,
-    parallelSessions: undefined,
-  };
-}
-
-/**
- * Formats 24h ("13:30", "07:45") or 12h ("7:45 AM", "01:30 pm") strings into canonical "hh:mm AM/PM".
- */
-export function formatTime12h(raw: string | undefined): string {
-  const val = (raw || '').trim();
-  if (!val) return '';
-  const ampmMatch = val.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-  if (ampmMatch) {
-    let h = parseInt(ampmMatch[1], 10);
-    const m = ampmMatch[2];
-    const period = ampmMatch[3].toUpperCase();
-    if (h === 0) h = 12;
-    if (h > 12) h = ((h - 1) % 12) + 1;
-    return `${String(h).padStart(2, '0')}:${m} ${period}`;
-  }
-  const h24Match = val.match(/^(\d{1,2}):(\d{2})$/);
-  if (h24Match) {
-    const h24 = parseInt(h24Match[1], 10);
-    const m = h24Match[2];
-    if (Number.isNaN(h24)) return val;
-    const period = h24 >= 12 ? 'PM' : 'AM';
-    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-    return `${String(h12).padStart(2, '0')}:${m} ${period}`;
-  }
-  return val;
-}
-
-/**
- * Converts "01:30 PM" or "07:45 AM" or "13:30" into "HH:mm" (24h) for HTML <input type="time" />.
- */
-export function toTimeInput24h(raw: string | undefined): string {
-  const val = (raw || '').trim();
-  if (!val) return '';
-  const ampmMatch = val.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-  if (ampmMatch) {
-    let h = parseInt(ampmMatch[1], 10);
-    const m = ampmMatch[2];
-    const isPm = ampmMatch[3].toUpperCase() === 'PM';
-    if (isPm && h < 12) h += 12;
-    if (!isPm && h === 12) h = 0;
-    return `${String(h).padStart(2, '0')}:${m}`;
-  }
-  const h24Match = val.match(/^(\d{1,2}):(\d{2})$/);
-  if (h24Match) {
-    const h = Math.min(23, Math.max(0, parseInt(h24Match[1], 10)));
-    return `${String(h).padStart(2, '0')}:${h24Match[2]}`;
-  }
-  return '';
-}
-
-export function isCollegeClassName(className: string): boolean {
-  return /(class\s*1[12]\b|grade\s*1[12]\b|\bhsc\b)/i.test(className || '');
-}
-
-export function isHscYear2ClassName(className: string): boolean {
-  return /(class\s*12\b|grade\s*12\b|hsc\s*(2nd|ii|year\s*2))/i.test(className || '');
-}
-
-export function getWingVisibility(rules?: Pick<InstituteRules, 'enabledWings'>): {
-  showSchool: boolean;
-  showCollege: boolean;
-} {
-  return {
-    showSchool: rules?.enabledWings?.school ?? true,
-    showCollege: rules?.enabledWings?.college ?? true,
-  };
-}
-
-export function classMatchesEnabledWings(
-  cls: Pick<AcademicClass, 'name' | 'cycleType' | 'order'>,
-  rules?: Pick<InstituteRules, 'enabledWings'>
-): boolean {
-  const { showSchool, showCollege } = getWingVisibility(rules);
-  const isCollege =
-    cls.cycleType === 'Academic Session' ||
-    isCollegeClassName(cls.name) ||
-    (typeof cls.order === 'number' && cls.order >= 11);
-  return isCollege ? showCollege : showSchool;
-}
-
-export function formatInstituteSessionBanner(
-  rules?: Pick<
-    InstituteRules,
-    'enabledWings' | 'activeAcademicYear' | 'activeCollegeSession' | 'hscYear1Session' | 'hscYear2Session'
-  >
-): string {
-  const { showSchool, showCollege } = getWingVisibility(rules);
-  const schoolYr = rules?.activeAcademicYear || '2025';
-  const hsc1 = rules?.hscYear1Session || rules?.activeCollegeSession || '2025–2026';
-  const hsc2 = rules?.hscYear2Session || '2024–2025';
-  const parts: string[] = [];
-  if (showSchool) parts.push(`School ${schoolYr}`);
-  if (showCollege) parts.push(`HSC XI ${hsc1} • HSC XII ${hsc2}`);
-  return parts.join(' • ') || `Academic Year ${schoolYr}`;
-}
-
-export function resolveDefaultBatchCycle(
-  className: string,
-  rules?: Pick<
-    InstituteRules,
-    'activeAcademicYear' | 'activeCollegeSession' | 'hscYear1Session' | 'hscYear2Session'
-  >,
-  clsObj?: Pick<AcademicClass, 'activeCycle' | 'cycleType'>
-): string {
-  if (clsObj?.activeCycle) return clsObj.activeCycle;
-  if (isHscYear2ClassName(className)) {
-    return rules?.hscYear2Session || '2024–2025';
-  }
-  if (isCollegeClassName(className) || clsObj?.cycleType === 'Academic Session') {
-    return rules?.hscYear1Session || rules?.activeCollegeSession || '2025–2026';
-  }
-  return rules?.activeAcademicYear || '2025';
-}
-
-export function normalizeCycleKey(raw?: string | null): string {
-  return (raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[\u2012-\u2015\u2212]/g, '-')
-    .replace(/\s+/g, '');
-}
-
-export function resolveClassEffectiveCycle(
-  cls: Pick<AcademicClass, 'name' | 'activeCycle' | 'intakeYear' | 'cycleType'>,
-  rules?: Pick<
-    InstituteRules,
-    'activeAcademicYear' | 'activeCollegeSession' | 'hscYear1Session' | 'hscYear2Session'
-  >
-): string {
-  const explicit = (cls.activeCycle || cls.intakeYear || '').trim();
-  if (explicit) return explicit;
-  return resolveDefaultBatchCycle(cls.name, rules, cls);
-}
-
-export function deduplicateClassesByName<
-  T extends Pick<AcademicClass, 'id' | 'name' | 'order' | 'activeCycle' | 'intakeYear' | 'cycleType'>,
->(
-  classes: T[],
-  preferredCycle?: string,
-  rules?: Pick<
-    InstituteRules,
-    'activeAcademicYear' | 'activeCollegeSession' | 'hscYear1Session' | 'hscYear2Session'
-  >
-): T[] {
-  const normPreferred = normalizeCycleKey(preferredCycle);
-  const byName = new Map<string, T>();
-  const score = (c: T): number => {
-    const effCycle = normalizeCycleKey(resolveClassEffectiveCycle(c, rules));
-    const defaultCycle = normalizeCycleKey(resolveDefaultBatchCycle(c.name, rules));
-    if (normPreferred && effCycle === normPreferred) return 3;
-    if (effCycle === defaultCycle) return 2;
-    if (!c.activeCycle && !c.intakeYear) return 1;
-    return 0;
-  };
-  for (const cls of classes) {
-    const key = cls.name.trim().toLowerCase();
-    const existing = byName.get(key);
-    if (!existing || score(cls) > score(existing)) {
-      byName.set(key, cls);
-    }
-  }
-  return Array.from(byName.values()).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
-}
-
-export function resolveClassesForSession<
-  T extends Pick<AcademicClass, 'id' | 'name' | 'order' | 'activeCycle' | 'intakeYear' | 'cycleType'>,
->(
-  classes: T[],
-  sessionCycle?: string,
-  rules?: Pick<
-    InstituteRules,
-    'activeAcademicYear' | 'activeCollegeSession' | 'hscYear1Session' | 'hscYear2Session'
-  >
-): T[] {
-  if (!sessionCycle) return deduplicateClassesByName(classes, undefined, rules);
-  const normTarget = normalizeCycleKey(sessionCycle);
-  const exact = classes.filter(
-    (c) => normalizeCycleKey(resolveClassEffectiveCycle(c, rules)) === normTarget
-  );
-  if (exact.length > 0) {
-    return exact.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
-  }
-  return deduplicateClassesByName(classes, sessionCycle, rules);
-}
-
-export function findAcademicClassForContext<
-  T extends Pick<AcademicClass, 'id' | 'name' | 'order' | 'activeCycle' | 'intakeYear' | 'cycleType'>,
->(
-  classes: T[],
-  className: string,
-  preferredCycle?: string,
-  rules?: Pick<
-    InstituteRules,
-    'activeAcademicYear' | 'activeCollegeSession' | 'hscYear1Session' | 'hscYear2Session'
-  >
-): T | undefined {
-  const cleanName = (className || '').trim().toLowerCase();
-  if (!cleanName) return undefined;
-  const matches = classes.filter((c) => c.name.trim().toLowerCase() === cleanName);
-  if (matches.length <= 1) return matches[0];
-  const normPreferred = normalizeCycleKey(preferredCycle);
-  if (normPreferred) {
-    const exact = matches.find(
-      (c) => normalizeCycleKey(resolveClassEffectiveCycle(c, rules)) === normPreferred
+  if (Array.isArray(period.parallelSessions) && period.parallelSessions.length > 0) {
+    const groupMatches = period.parallelSessions.filter(
+      (ps) =>
+        ps.targetGroups.length === 0 ||
+        ps.targetGroups.includes('General') ||
+        ps.targetGroups.includes(student.group)
     );
-    if (exact) return exact;
+    if (groupMatches.length === 0) return undefined;
+
+    const studentSubjectNames = new Set(
+      subjects
+        .filter((sub) => subjectAppliesToStudent(sub, student))
+        .map((sub) => sub.name.trim().toLowerCase())
+    );
+
+    const exactPersonal =
+      groupMatches.find(
+        (ps) =>
+          (!ps.religionFilter || ps.religionFilter === student.religionGroup) &&
+          studentSubjectNames.has(ps.subjectName.trim().toLowerCase())
+      ) ||
+      groupMatches.find((ps) => {
+        if (ps.religionFilter && ps.religionFilter !== student.religionGroup) return false;
+        if (ps.onlyEnrolledStudents) {
+          return studentSubjectNames.has(ps.subjectName.trim().toLowerCase());
+        }
+        return true;
+      });
+
+    if (!exactPersonal) return undefined;
+    return {
+      ...period,
+      subjectName: exactPersonal.subjectName,
+      teacherName: exactPersonal.teacherName,
+      room: exactPersonal.room || period.room,
+    };
   }
-  const defaultCycle = normalizeCycleKey(resolveDefaultBatchCycle(className, rules));
-  return (
-    matches.find((c) => normalizeCycleKey(resolveClassEffectiveCycle(c, rules)) === defaultCycle) ||
-    matches.find((c) => !c.activeCycle && !c.intakeYear) ||
-    matches[0]
-  );
-}
 
-export function getAutoRoutedSubjectsForStudent(
-  allSubjects: Subject[],
-  student: Pick<Student, 'className' | 'group' | 'religionGroup' | 'gender'>
-): Subject[] {
-  return sortSubjectsByOrder(
-    allSubjects.filter((s) => {
-      if (s.classLevel !== student.className) return false;
-      if (!subjectAppliesToGroup(s, student.group)) return false;
-      if (!isStudentGenderEligibleForSubject(s, student.gender)) return false;
-      if (s.isCompulsory && !s.religionRestriction) return true;
-      if (s.religionRestriction) {
-        return s.religionRestriction === student.religionGroup;
-      }
-      return false;
-    })
-  );
-}
-
-export function classSupportsGroups(
-  cls?: Pick<AcademicClass, 'hasGroups' | 'groups'>
-): boolean {
-  if (!cls) return false;
-  if (cls.hasGroups === false) return false;
-  if (cls.hasGroups === true) return true;
-  return (cls.groups || []).some((g) => g !== 'General');
-}
-
-export function getClassSelectableGroups(
-  cls?: Pick<AcademicClass, 'hasGroups' | 'groups'>
-): AcademicGroup[] {
-  if (!cls || cls.hasGroups === false) return [];
-  return (cls.groups || []).filter((g): g is AcademicGroup => g !== 'General');
+  return resolveRoutinePeriodForGroup(period, student.group);
 }
 
 export function getStudentEffectiveExaminer(
-  exam: Exam | undefined,
+  exam: Exam,
   teachers: Teacher[],
   className: string,
   sectionName: string,
   subjectId: string,
   group?: AcademicGroup | 'All'
 ): Teacher | undefined {
-  const normGroup = !group || group === 'General' ? 'All' : group;
-  if (exam?.examinerAssignments && exam.examinerAssignments.length > 0) {
-    const candidates = exam.examinerAssignments.filter((a) => {
-      if (a.className !== className || a.subjectId !== subjectId) return false;
-      const secMatch =
-        !a.sectionName ||
-        a.sectionName === 'Common' ||
-        sectionName === 'ALL' ||
-        sectionName === 'Common' ||
-        a.sectionName === sectionName;
-      if (!secMatch) return false;
-      const aGrp = !a.group || a.group === 'General' ? 'All' : a.group;
-      const grpMatch = normGroup === 'All' || aGrp === 'All' || aGrp === normGroup;
-      return grpMatch;
-    });
-    const rankedMatch = candidates.sort((a, b) => {
-      const aExactSec = a.sectionName === sectionName ? 2 : 0;
-      const bExactSec = b.sectionName === sectionName ? 2 : 0;
-      const aExactGrp = normGroup !== 'All' && a.group === normGroup ? 1 : 0;
-      const bExactGrp = normGroup !== 'All' && b.group === normGroup ? 1 : 0;
-      return bExactSec + bExactGrp - (aExactSec + aExactGrp);
-    })[0];
-    if (rankedMatch) {
-      return teachers.find((t) => t.id === rankedMatch.teacherId);
-    }
-  }
-  return teachers.find((t) =>
-    t.assignedClasses.some(
-      (ac) =>
-        ac.className === className &&
-        (ac.sectionName === sectionName || ac.sectionName === 'Common' || sectionName === 'ALL') &&
-        ac.subjectId === subjectId
-    )
+  const assignments = exam.examinerAssignments || [];
+  const exact = assignments.find(
+    (a) =>
+      a.className === className &&
+      a.subjectId === subjectId &&
+      (a.sectionName === sectionName || a.sectionName === 'Common' || sectionName === 'ALL') &&
+      (!a.group || a.group === 'All' || !group || group === 'All' || a.group === group)
   );
-}
-
-export function formatDateDDMMYYYY(raw: string | undefined): string {
-  if (!raw || !raw.trim()) return '—';
-  const val = raw.trim();
-  const isoMatch = val.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) {
-    const [, y, m, d] = isoMatch;
-    return `${d}/${m}/${y}`;
+  if (exact) {
+    return teachers.find((t) => t.id === exact.teacherId);
   }
-  if (/^\d{2}\/\d{2}\/\d{4}$/.test(val)) {
-    return val;
-  }
-  try {
-    const dt = new Date(val);
-    if (!Number.isNaN(dt.getTime())) {
-      const d = String(dt.getDate()).padStart(2, '0');
-      const m = String(dt.getMonth() + 1).padStart(2, '0');
-      const y = dt.getFullYear();
-      return `${d}/${m}/${y}`;
-    }
-  } catch {
-    // fallback
-  }
-  return val;
-}
-
-
-export function resolveFourthSubjectId(
-  className: string,
-  group: AcademicGroup,
-  gender: GenderType = 'Male',
-  allSubjects: Subject[] = []
-): string {
-  const pool = sortSubjectsByOrder(
-    allSubjects.filter(
-      (s) =>
-        s.canBeFourthSubject &&
-        s.classLevel === className &&
-        subjectAppliesToGroup(s, group) &&
-        isStudentGenderEligibleForSubject(s, gender)
-    )
+  const routineMatch = (exam.examRoutine || []).find(
+    (r) =>
+      r.className === className &&
+      r.subjectId === subjectId &&
+      (!r.sectionName || r.sectionName === sectionName || r.sectionName === 'Common')
   );
-  return pool[0]?.id || '';
+  if (routineMatch?.inspectorTeacherId) {
+    return teachers.find((t) => t.id === routineMatch.inspectorTeacherId);
+  }
+  return undefined;
 }
 
-export function getInstituteAcademicSessions(rules?: InstituteRules): AcademicSessionItem[] {
-  if (rules?.academicSessions && rules.academicSessions.length > 0) {
-    return rules.academicSessions;
+export function getAvailableAdmissionSessions(
+  rules?: InstituteRules,
+  intakeAnn?: { targetAcademicYear?: string },
+  extraYears: Array<string | undefined> = []
+): AcademicSessionItem[] {
+  const base = getInstituteAcademicSessions(rules);
+  const byYear = new Map<string, AcademicSessionItem>();
+  for (const s of base) {
+    const yr = String(s.year || '').trim();
+    if (yr) byYear.set(yr, { ...s, year: yr });
   }
-  const currentYr =
-    parseInt(rules?.activeAcademicYear || String(new Date().getFullYear()), 10) ||
-    new Date().getFullYear();
-  return [
-    {
-      year: String(currentYr - 1),
-      isCurrent: false,
-      status: 'archived',
-      description: `Academic Year ${currentYr - 1}`,
-    },
-    {
-      year: String(currentYr),
-      isCurrent: true,
-      status: 'active',
-      description: `Academic Year ${currentYr}`,
-    },
-    {
-      year: String(currentYr + 1),
-      isCurrent: false,
-      status: 'upcoming',
-      description: `Academic Year ${currentYr + 1}`,
-    },
+  const candidates = [
+    rules?.activeAcademicYear,
+    intakeAnn?.targetAcademicYear,
+    ...extraYears,
   ];
-}
-
-export function getEligibleMainElectivePool(
-  className: string,
-  group: AcademicGroup,
-  gender: GenderType = 'Male',
-  allSubjects: Subject[] = []
-): Subject[] {
-  return sortSubjectsByOrder(
-    allSubjects.filter(
-      (s) =>
-        !s.isCompulsory &&
-        !s.excludeFromGpa &&
-        !s.religionRestriction &&
-        s.classLevel === className &&
-        subjectAppliesToGroup(s, group) &&
-        isStudentGenderEligibleForSubject(s, gender)
-    )
+  for (const raw of candidates) {
+    const yr = String(raw || '').trim();
+    if (!yr || byYear.has(yr)) continue;
+    byYear.set(yr, {
+      year: yr,
+      isCurrent: yr === rules?.activeAcademicYear,
+      status: yr === intakeAnn?.targetAcademicYear ? 'upcoming' : 'active',
+      description: `Academic Year ${yr}`,
+    });
+  }
+  return Array.from(byYear.values()).sort((a, b) =>
+    b.year.localeCompare(a.year, undefined, { numeric: true })
   );
 }
 
+export function resolveClassForAdmissionSession<
+  T extends Pick<AcademicClass, 'id' | 'name'> &
+    Partial<Pick<AcademicClass, 'order' | 'activeCycle' | 'intakeYear' | 'cycleType'>>,
+>(
+  classes: T[],
+  className: string,
+  targetAcademicYear?: string,
+  rules?: InstituteRules
+): T | undefined {
+  return findAcademicClassForContext(classes, className, targetAcademicYear, rules);
+}
 
+export interface ResolvedSignatoryDisplay {
+  name: string;
+  designation: string;
+  signatureImageUrl?: string;
+  showSchoolSeal: boolean;
+}
 
+export function resolveAdmissionSignatory(
+  formConfig:
+    | {
+        signatoryName?: string;
+        signatoryTitle?: string;
+        signatories?: {
+          applicationForm?: {
+            designationPreset?: string;
+            customDesignation?: string;
+            personName?: string;
+            showSchoolSeal?: boolean;
+            signatureImageUrl?: string;
+          };
+          admitCard?: {
+            designationPreset?: string;
+            customDesignation?: string;
+            personName?: string;
+            showSchoolSeal?: boolean;
+            signatureImageUrl?: string;
+          };
+          paymentReceipt?: {
+            designationPreset?: string;
+            customDesignation?: string;
+            personName?: string;
+            showSchoolSeal?: boolean;
+            signatureImageUrl?: string;
+          };
+        };
+      }
+    | undefined,
+  docType: 'applicationForm' | 'admitCard' | 'paymentReceipt',
+  cmsConfig?: { principalName?: string; principalDesignation?: string }
+): ResolvedSignatoryDisplay {
+  const slot = formConfig?.signatories?.[docType];
+  if (slot) {
+    const preset = slot.designationPreset || 'Principal';
+    const designation =
+      preset === 'Custom'
+        ? (slot.customDesignation || '').trim() || 'Authorized Signatory'
+        : preset;
+    const defaultName =
+      docType === 'paymentReceipt'
+        ? 'Accounts & Cash Counter'
+        : formConfig?.signatoryName || cmsConfig?.principalName || 'Head of Institution';
+    return {
+      name: (slot.personName || '').trim() || defaultName,
+      designation,
+      signatureImageUrl: slot.signatureImageUrl?.trim() || undefined,
+      showSchoolSeal: slot.showSchoolSeal ?? docType !== 'paymentReceipt',
+    };
+  }
 
+  if (docType === 'admitCard') {
+    return {
+      name: formConfig?.signatoryName || cmsConfig?.principalName || 'Head of Institution',
+      designation: formConfig?.signatoryTitle || 'Convener / Principal',
+      showSchoolSeal: true,
+    };
+  }
 
+  if (docType === 'paymentReceipt') {
+    return {
+      name: 'Authorized Cashier',
+      designation: formConfig?.signatoryTitle || 'Accounts Office',
+      showSchoolSeal: false,
+    };
+  }
+
+  return {
+    name: formConfig?.signatoryName || cmsConfig?.principalName || 'Principal',
+    designation: formConfig?.signatoryTitle || cmsConfig?.principalDesignation || 'Head of Institution',
+    showSchoolSeal: true,
+  };
+}

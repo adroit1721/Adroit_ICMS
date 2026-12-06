@@ -7,13 +7,16 @@ import {
   ArrowRight,
   Award,
   CalendarX2,
+  Check,
   CheckCircle2,
+  Copy,
   FileSearch,
   FileText,
   GraduationCap,
   Lock,
   Printer,
   Receipt,
+  RotateCcw,
   Search,
   UserCheck,
   UserPlus,
@@ -31,6 +34,8 @@ import {
   deduplicateClassesByName,
   formatGroupSectionDisplay,
   formatInstituteSessionBanner,
+  getAvailableAdmissionSessions,
+  resolveAdmissionSignatory,
 } from '@/lib/academic-helpers';
 import { autoFormatDDMMYYYYInput, parseDDMMYYYYToISO } from '@/lib/student-schema';
 import PublicShell from '@/components/public/PublicShell';
@@ -88,11 +93,26 @@ function AdmissionsContent() {
   );
   const openNewClasses = effectiveOpenNewClasses;
 
+  const availableSessions = getAvailableAdmissionSessions(
+    instituteRules,
+    intakeAnn,
+    academicClasses.map((c) => c.intakeYear || c.activeCycle || '')
+  );
+  const deskSignatory = resolveAdmissionSignatory(admissionFormConfig, 'applicationForm', cmsConfig);
+
   const [portalMode, setPortalMode] = useState<'new' | 're-admission' | 'admit-card' | 'track'>('new');
+
+  // Post-submission confirmation screen state (New Admission)
+  const [submittedApplicationResult, setSubmittedApplicationResult] = useState<{
+    application: AdmissionApplication;
+    invoice: StudentInvoice | null;
+  } | null>(null);
+  const [copiedAppCode, setCopiedAppCode] = useState(false);
+  const [formResetCounter, setFormResetCounter] = useState(0);
 
   // Re-admission lookup state
   const [prevYear, setPrevYear] = useState(
-    instituteRules?.activeAcademicYear || String(new Date().getFullYear())
+    instituteRules?.activeAcademicYear || availableSessions[0]?.year || String(new Date().getFullYear())
   );
   const [prevClass, setPrevClass] = useState(effectiveClasses[0]?.name || 'Class 6');
   const [prevRoll, setPrevRoll] = useState('');
@@ -104,7 +124,10 @@ function AdmissionsContent() {
   const [lookupResult, setLookupResult] = useState<ReAdmissionLookupResponse | null>(null);
   const [showReAdmissionForm, setShowReAdmissionForm] = useState(false);
 
-  // Track application lookup state
+  // Track & Print Slip 2-Path state (New Admission vs Re-Admission)
+  const [trackPath, setTrackPath] = useState<'new' | 're-admission'>('new');
+  const [trackIntakeYear, setTrackIntakeYear] = useState<string>('ALL');
+  const [trackClass, setTrackClass] = useState<string>('ALL');
   const [trackCode, setTrackCode] = useState('');
   const [trackPhone, setTrackPhone] = useState('');
   const [trackDob, setTrackDob] = useState('');
@@ -116,6 +139,18 @@ function AdmissionsContent() {
     admitCardEligible?: boolean;
     paymentBlockedReason?: string;
   } | null>(null);
+
+  // Track Path 2: Re-admission slip lookup
+  const [trackRePrevYear, setTrackRePrevYear] = useState(
+    instituteRules?.activeAcademicYear || availableSessions[0]?.year || String(new Date().getFullYear())
+  );
+  const [trackRePrevClass, setTrackRePrevClass] = useState(effectiveClasses[0]?.name || 'Class 6');
+  const [trackRePrevRoll, setTrackRePrevRoll] = useState('');
+  const [trackReSystemId, setTrackReSystemId] = useState('');
+  const [trackReDob, setTrackReDob] = useState('');
+  const [trackReLoading, setTrackReLoading] = useState(false);
+  const [trackReError, setTrackReError] = useState<string | null>(null);
+  const [trackReResult, setTrackReResult] = useState<ReAdmissionLookupResponse | null>(null);
 
   // Quick Admit Card lookup by Application ID state
   const [admitLookupCode, setAdmitLookupCode] = useState('');
@@ -144,6 +179,7 @@ function AdmissionsContent() {
       if (typeof window === 'undefined') return;
       const params = new URLSearchParams(window.location.search);
       const code = params.get('code');
+      const vt = params.get('vt');
       const mode = params.get('mode');
       if (code) {
         if (mode === 'admit-card') {
@@ -151,7 +187,44 @@ function AdmissionsContent() {
           setAdmitLookupCode(code.toUpperCase());
         } else {
           setPortalMode('track');
+          setTrackPath('new');
           setTrackCode(code.toUpperCase());
+          if (vt) {
+            setTrackLoading(true);
+            void fetch('/api/admissions/track', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'erp-client',
+              },
+              body: JSON.stringify({
+                applicationCode: code.trim().toUpperCase(),
+                verifyToken: vt.trim(),
+              }),
+            })
+              .then((r) => r.json())
+              .then((json: {
+                ok?: boolean;
+                error?: string;
+                admitCardEligible?: boolean;
+                paymentBlockedReason?: string;
+                application?: AdmissionApplication;
+                invoice?: StudentInvoice | null;
+              }) => {
+                if (json.ok && json.application) {
+                  setTrackedResult({
+                    application: json.application,
+                    invoice: json.invoice || null,
+                    admitCardEligible: json.admitCardEligible,
+                    paymentBlockedReason: json.paymentBlockedReason,
+                  });
+                } else if (json.error) {
+                  setTrackError(json.error);
+                }
+              })
+              .catch(() => undefined)
+              .finally(() => setTrackLoading(false));
+          }
         }
       } else if (mode === 're-admission') {
         setPortalMode('re-admission');
@@ -241,6 +314,8 @@ function AdmissionsContent() {
         },
         body: JSON.stringify({
           applicationCode: trackCode.trim().toUpperCase(),
+          targetAcademicYear: trackIntakeYear !== 'ALL' ? trackIntakeYear : undefined,
+          grade: trackClass !== 'ALL' ? trackClass : undefined,
           phone: trackPhone.trim() || undefined,
           dateOfBirth: dobIso || undefined,
         }),
@@ -267,6 +342,52 @@ function AdmissionsContent() {
       setTrackError(err instanceof Error ? err.message : 'Unable to track application.');
     } finally {
       setTrackLoading(false);
+    }
+  };
+
+  const handleTrackReAdmissionLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTrackReError(null);
+    setTrackReResult(null);
+
+    if (!trackRePrevClass || (!trackRePrevRoll.trim() && !trackReSystemId.trim())) {
+      setTrackReError('Enter Previous Class along with Previous Roll Number or Student System ID.');
+      return;
+    }
+    const dobIso = trackReDob.trim()
+      ? parseDDMMYYYYToISO(trackReDob) || trackReDob.trim()
+      : '';
+    if (!trackReSystemId.trim() && !dobIso) {
+      setTrackReError('Provide Student System ID OR Date of Birth for verification.');
+      return;
+    }
+
+    setTrackReLoading(true);
+    try {
+      const res = await fetch('/api/admissions/re-admission-lookup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'erp-client',
+        },
+        body: JSON.stringify({
+          previousYear: trackRePrevYear.trim(),
+          previousClass: trackRePrevClass,
+          previousRoll: trackRePrevRoll.trim() ? Number(trackRePrevRoll) : undefined,
+          systemId: trackReSystemId.trim() || undefined,
+          dateOfBirth: dobIso || undefined,
+        }),
+      });
+      const json = (await res.json()) as ReAdmissionLookupResponse;
+      if (!res.ok) {
+        setTrackReError(json.error || 'No matching re-admission record found.');
+        return;
+      }
+      setTrackReResult(json);
+    } catch (err) {
+      setTrackReError(err instanceof Error ? err.message : 'Unable to locate re-admission slip.');
+    } finally {
+      setTrackReLoading(false);
     }
   };
 
@@ -356,7 +477,7 @@ function AdmissionsContent() {
             <div className="font-mono text-on-surface-variant">{cmsConfig.phone}</div>
             <div className="text-on-surface-variant">{cmsConfig.email}</div>
             <div className="pt-1.5 border-t border-outline-variant/20 text-[11px] text-on-surface-variant">
-              Signatory: <strong className="text-on-surface">{admissionFormConfig.signatoryName}</strong>
+              Signatory: <strong className="text-on-surface">{deskSignatory.name ? `${deskSignatory.name} (${deskSignatory.designation})` : deskSignatory.designation}</strong>
             </div>
           </div>
         </div>
@@ -598,32 +719,184 @@ function AdmissionsContent() {
                 </div>
               </div>
 
-              {/* Unified Full Student Schema Form */}
-              <StudentSchemaAdmissionForm
-                mode="new"
-                actor="public"
-                academicClasses={effectiveClasses.map((c) =>
-                  intakeAnn?.status === 'Open' && intakeAnn.openNewClasses.length > 0
-                    ? {
-                        ...c,
-                        openForNewAdmission:
-                          intakeAnn.openNewClasses.includes(c.name) &&
-                          c.openForNewAdmission !== false,
-                      }
-                    : c
-                )}
-                subjects={subjects}
-                instituteRules={instituteRules}
-                admissionFormConfig={admissionFormConfig}
-                mfsConfig={mfsConfig}
-                onSuccess={(res) => {
-                  void refreshFromServer();
-                  setSlipModal({
-                    application: res.application,
-                    invoice: res.invoice,
-                  });
-                }}
-              />
+              {/* Post-Submission Confirmation Screen OR Unified Student Schema Form */}
+              {submittedApplicationResult ? (
+                <div className="rounded-3xl bg-white border border-emerald-200 shadow-sm p-6 sm:p-8 space-y-6">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-outline-variant/20 pb-5">
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
+                        <CheckCircle2 className="w-6 h-6" />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+                          Application Submitted &amp; Recorded
+                        </div>
+                        <h2 className="text-xl sm:text-2xl font-bold text-on-surface">
+                          {admissionFormConfig.postSubmitInstructions?.headline ||
+                            'Application Submitted Successfully!'}
+                        </h2>
+                        <p className="text-xs text-on-surface-variant">
+                          Applicant <strong>{submittedApplicationResult.application.applicantName}</strong> &bull; Class{' '}
+                          <strong>{submittedApplicationResult.application.grade}</strong> &bull; Session{' '}
+                          <strong className="font-mono tabular-nums">
+                            {submittedApplicationResult.application.targetAcademicYear}
+                          </strong>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/30 flex items-center gap-3 shrink-0">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant block">
+                          Your Application ID
+                        </span>
+                        <span className="text-lg font-extrabold font-mono tabular-nums text-primary-container">
+                          {submittedApplicationResult.application.applicationCode}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(
+                            submittedApplicationResult.application.applicationCode
+                          );
+                          setCopiedAppCode(true);
+                          setTimeout(() => setCopiedAppCode(false), 2000);
+                        }}
+                        className="p-2 rounded-xl bg-white border border-outline-variant/30 hover:bg-surface-container text-on-surface cursor-pointer"
+                        title="Copy Application ID"
+                      >
+                        {copiedAppCode ? (
+                          <Check className="w-4 h-4 text-emerald-700" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Admin-Editable Next Steps & Payment/Admit Instructions */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                    <div className="p-4 rounded-2xl bg-surface-container-low/70 border border-outline-variant/25 space-y-1.5">
+                      <div className="font-bold text-on-surface">1. Fee Status &amp; Cash Counter</div>
+                      <div className="text-on-surface-variant">
+                        Fee:{' '}
+                        <strong className="font-mono tabular-nums text-on-surface">
+                          ৳{(submittedApplicationResult.application.paymentSummary?.feeAmount ?? 0).toLocaleString()}
+                        </strong>{' '}
+                        &bull; Status:{' '}
+                        <strong className="text-on-surface">
+                          {submittedApplicationResult.application.paymentSummary?.paymentStatus || 'Recorded'}
+                        </strong>
+                      </div>
+                      <p className="text-[11px] text-on-surface-variant leading-relaxed">
+                        {admissionFormConfig.postSubmitInstructions?.cashCounterSteps}
+                      </p>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-surface-container-low/70 border border-outline-variant/25 space-y-1.5">
+                      <div className="font-bold text-on-surface">2. Online MFS Verification</div>
+                      <p className="text-[11px] text-on-surface-variant leading-relaxed">
+                        {admissionFormConfig.postSubmitInstructions?.mfsVerificationSteps}
+                      </p>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-surface-container-low/70 border border-outline-variant/25 space-y-1.5">
+                      <div className="font-bold text-on-surface">3. Admit Card &amp; Helpline</div>
+                      <p className="text-[11px] text-on-surface-variant leading-relaxed">
+                        {admissionFormConfig.postSubmitInstructions?.admitDownloadNote}
+                      </p>
+                      {admissionFormConfig.postSubmitInstructions?.helplineText && (
+                        <div className="pt-1 font-mono text-[11px] font-semibold text-primary-container">
+                          {admissionFormConfig.postSubmitInstructions.helplineText}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Primary Print & Navigation Actions */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-outline-variant/20">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setSlipModal(submittedApplicationResult)}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold shadow-xs cursor-pointer"
+                      >
+                        <Printer className="w-4 h-4" />
+                        Print A4 Application Slip
+                      </button>
+                      {(submittedApplicationResult.invoice ||
+                        (submittedApplicationResult.application.paymentSummary?.feeAmount || 0) > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => setReceiptModal(submittedApplicationResult)}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-secondary hover:bg-secondary/90 text-on-secondary text-xs font-bold cursor-pointer"
+                        >
+                          <Receipt className="w-4 h-4" />
+                          Print Dual-Copy Payment Receipt
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdmitLookupCode(submittedApplicationResult.application.applicationCode);
+                          setPortalMode('admit-card');
+                        }}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-bold cursor-pointer"
+                      >
+                        <Award className="w-4 h-4" />
+                        Download Admit Card Later
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubmittedApplicationResult(null);
+                        setFormResetCounter((c) => c + 1);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-outline-variant/40 hover:bg-surface-container-low text-on-surface text-xs font-semibold cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      Submit Another Application
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <StudentSchemaAdmissionForm
+                  key={`new-admission-form-${formResetCounter}`}
+                  mode="new"
+                  actor="public"
+                  academicClasses={effectiveClasses.map((c) =>
+                    intakeAnn?.status === 'Open' && intakeAnn.openNewClasses.length > 0
+                      ? {
+                          ...c,
+                          openForNewAdmission:
+                            intakeAnn.openNewClasses.includes(c.name) &&
+                            c.openForNewAdmission !== false,
+                        }
+                      : c
+                  )}
+                  subjects={subjects}
+                  instituteRules={instituteRules}
+                  admissionFormConfig={admissionFormConfig}
+                  mfsConfig={mfsConfig}
+                  onSuccess={(res) => {
+                    void refreshFromServer();
+                    setSubmittedApplicationResult({
+                      application: res.application,
+                      invoice: res.invoice,
+                    });
+                    setSlipModal({
+                      application: res.application,
+                      invoice: res.invoice,
+                    });
+                    if (typeof window !== 'undefined') {
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }
+                  }}
+                />
+              )}
             </>
           )}
         </section>
@@ -680,14 +953,20 @@ function AdmissionsContent() {
                 <label className="block font-semibold text-on-surface mb-1">
                   Previous Academic Year *
                 </label>
-                <input
-                  type="text"
-                  required
+                <select
                   value={prevYear}
                   onChange={(e) => setPrevYear(e.target.value)}
-                  placeholder="e.g. 2026"
                   className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold tabular-nums"
-                />
+                >
+                  {!availableSessions.some((s) => s.year === prevYear) && prevYear && (
+                    <option value={prevYear}>{prevYear}</option>
+                  )}
+                  {availableSessions.map((sess) => (
+                    <option key={sess.year} value={sess.year}>
+                      {sess.year}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -1054,85 +1333,245 @@ function AdmissionsContent() {
         </section>
       )}
 
-      {/* MODE 4: TRACK & PRINT SLIP / DUAL RECEIPT */}
+      {/* MODE 4: TRACK & PRINT SLIP (2-PATH: NEW ADMISSION & RE-ADMISSION) */}
       {portalMode === 'track' && (
         <section className="space-y-6 no-print">
-          <form
-            onSubmit={handleTrackLookup}
-            className="rounded-3xl bg-white border border-outline-variant/25 p-6 sm:p-8 space-y-5 shadow-xs"
-          >
-            <div className="border-b border-outline-variant/20 pb-3">
-              <h2 className="text-lg font-bold text-on-surface flex items-center gap-2">
-                <FileSearch className="w-5 h-5 text-primary-container" />
-                Track Application &amp; Reprint Official Slips
-              </h2>
-              <p className="text-xs text-on-surface-variant mt-0.5">
-                Enter your Application Code (e.g. APP-8901) along with your registered Mobile Number or Date of Birth to print your Application Form or Half-and-Half Dual-Copy Money Receipt.
-              </p>
-            </div>
-
-            {trackError && (
-              <div className="p-3.5 rounded-xl bg-error-container border border-error/30 text-on-error-container text-xs font-semibold flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{trackError}</span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs items-end">
+          <div className="rounded-3xl bg-white border border-outline-variant/25 p-6 sm:p-8 space-y-5 shadow-xs">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-outline-variant/20 pb-4">
               <div>
-                <label className="block font-semibold text-on-surface mb-1">
-                  Application Code *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={trackCode}
-                  onChange={(e) => setTrackCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. APP-8901"
-                  className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold uppercase"
-                />
+                <h2 className="text-lg font-bold text-on-surface flex items-center gap-2">
+                  <FileSearch className="w-5 h-5 text-primary-container" />
+                  Track &amp; Print Official Slip / Receipt
+                </h2>
+                <p className="text-xs text-on-surface-variant mt-0.5">
+                  Choose New Admission (by Intake Year, Class &amp; Application ID) or Re-Admission (by Previous Session, Class, Roll &amp; Student ID).
+                </p>
               </div>
 
-              <div>
-                <label className="block font-semibold text-on-surface mb-1">
-                  Registered Mobile
-                </label>
-                <input
-                  type="tel"
-                  value={trackPhone}
-                  onChange={(e) => setTrackPhone(e.target.value)}
-                  placeholder="01XXXXXXXXX"
-                  className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono tabular-nums"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-on-surface mb-1">
-                  Or Date of Birth
-                </label>
-                <input
-                  type="text"
-                  value={trackDob}
-                  onChange={(e) => setTrackDob(autoFormatDDMMYYYYInput(e.target.value))}
-                  placeholder="DD/MM/YYYY"
-                  className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono tabular-nums"
-                />
-              </div>
-
-              <div>
+              <div className="inline-flex rounded-xl bg-surface-container p-1 text-xs font-bold shrink-0">
                 <button
-                  type="submit"
-                  disabled={trackLoading}
-                  className="w-full py-2.5 px-4 rounded-xl bg-primary-container hover:bg-primary disabled:opacity-50 text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  type="button"
+                  onClick={() => setTrackPath('new')}
+                  className={`px-4 py-2 rounded-lg cursor-pointer transition-colors ${
+                    trackPath === 'new'
+                      ? 'bg-primary-container text-on-primary shadow-xs'
+                      : 'text-on-surface-variant hover:text-on-surface'
+                  }`}
                 >
-                  <Search className="w-4 h-4" />
-                  {trackLoading ? 'Locating...' : 'Find Application'}
+                  New Admission Applicant
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrackPath('re-admission')}
+                  className={`px-4 py-2 rounded-lg cursor-pointer transition-colors ${
+                    trackPath === 're-admission'
+                      ? 'bg-primary-container text-on-primary shadow-xs'
+                      : 'text-on-surface-variant hover:text-on-surface'
+                  }`}
+                >
+                  Re-Admission Student
                 </button>
               </div>
             </div>
-          </form>
 
-          {trackedResult && (
+            {trackPath === 'new' ? (
+              <form onSubmit={handleTrackLookup} className="space-y-4">
+                {trackError && (
+                  <div className="p-3.5 rounded-xl bg-error-container border border-error/30 text-on-error-container text-xs font-semibold flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{trackError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3.5 text-xs items-end">
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">Intake Year</label>
+                    <select
+                      value={trackIntakeYear}
+                      onChange={(e) => setTrackIntakeYear(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold tabular-nums"
+                    >
+                      <option value="ALL">All Sessions</option>
+                      {availableSessions.map((s) => (
+                        <option key={s.year} value={s.year}>
+                          {s.year}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">Applying Class</label>
+                    <select
+                      value={trackClass}
+                      onChange={(e) => setTrackClass(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-semibold"
+                    >
+                      <option value="ALL">All Classes</option>
+                      {effectiveClasses.map((c) => (
+                        <option key={c.id} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      Application ID *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={trackCode}
+                      onChange={(e) => setTrackCode(e.target.value.toUpperCase())}
+                      placeholder="e.g. APP-8901"
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold uppercase"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      Registered Mobile
+                    </label>
+                    <input
+                      type="tel"
+                      value={trackPhone}
+                      onChange={(e) => setTrackPhone(e.target.value)}
+                      placeholder="01XXXXXXXXX"
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      Or Date of Birth
+                    </label>
+                    <input
+                      type="text"
+                      value={trackDob}
+                      onChange={(e) => setTrackDob(autoFormatDDMMYYYYInput(e.target.value))}
+                      placeholder="DD/MM/YYYY"
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <button
+                      type="submit"
+                      disabled={trackLoading}
+                      className="w-full py-2.5 px-4 rounded-xl bg-primary-container hover:bg-primary disabled:opacity-50 text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Search className="w-4 h-4" />
+                      {trackLoading ? 'Finding...' : 'Find Application'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleTrackReAdmissionLookup} className="space-y-4">
+                {trackReError && (
+                  <div className="p-3.5 rounded-xl bg-error-container border border-error/30 text-on-error-container text-xs font-semibold flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{trackReError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3.5 text-xs items-end">
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      Previous Academic Year *
+                    </label>
+                    <select
+                      value={trackRePrevYear}
+                      onChange={(e) => setTrackRePrevYear(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold tabular-nums"
+                    >
+                      {!availableSessions.some((s) => s.year === trackRePrevYear) && trackRePrevYear && (
+                        <option value={trackRePrevYear}>{trackRePrevYear}</option>
+                      )}
+                      {availableSessions.map((s) => (
+                        <option key={s.year} value={s.year}>
+                          {s.year}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      Previous Class *
+                    </label>
+                    <select
+                      value={trackRePrevClass}
+                      onChange={(e) => setTrackRePrevClass(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-semibold"
+                    >
+                      {effectiveClasses.map((c) => (
+                        <option key={c.id} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      Previous Roll
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={trackRePrevRoll}
+                      onChange={(e) => setTrackRePrevRoll(e.target.value)}
+                      placeholder="e.g. 1"
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      Student System ID *
+                    </label>
+                    <input
+                      type="text"
+                      value={trackReSystemId}
+                      onChange={(e) => setTrackReSystemId(e.target.value.toUpperCase())}
+                      placeholder="e.g. AG260001"
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono uppercase"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      Or Date of Birth
+                    </label>
+                    <input
+                      type="text"
+                      value={trackReDob}
+                      onChange={(e) => setTrackReDob(autoFormatDDMMYYYYInput(e.target.value))}
+                      placeholder="DD/MM/YYYY"
+                      className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <button
+                      type="submit"
+                      disabled={trackReLoading}
+                      className="w-full py-2.5 px-4 rounded-xl bg-primary-container hover:bg-primary disabled:opacity-50 text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Search className="w-4 h-4" />
+                      {trackReLoading ? 'Locating...' : 'Find Re-Admission'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </div>
+
+          {/* Track Path 1 Results */}
+          {trackPath === 'new' && trackedResult && (
             <div className="space-y-4">
               {trackedResult.application.meritPublished && (
                 <div
@@ -1299,6 +1738,105 @@ function AdmissionsContent() {
               </div>
             </div>
           )}
+
+          {/* Track Path 2 Results: Re-Admission */}
+          {trackPath === 're-admission' && trackReResult && (
+            !trackReResult.eligible ? (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-6 text-xs text-amber-950">
+                <div className="font-bold text-sm mb-1">Not Marked for Re-Admission Yet</div>
+                <p>
+                  {trackReResult.studentSummary?.fullName} ({trackReResult.studentSummary?.className}, Roll #
+                  {trackReResult.studentSummary?.rollNumber}) — {trackReResult.error}
+                </p>
+              </div>
+            ) : trackReResult.prefill && trackReResult.reAdmissionState ? (
+              <div className="rounded-3xl bg-white border border-emerald-200 p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs text-xs">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold text-[11px]">
+                      {trackReResult.reAdmissionState.status}
+                    </span>
+                    {trackReResult.existingApplication && (
+                      <span className="font-mono font-bold text-primary-container">
+                        {trackReResult.existingApplication.applicationCode}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="text-base font-bold text-on-surface">
+                    {trackReResult.prefill.fullName}{' '}
+                    <span className="font-mono text-xs text-on-surface-variant">
+                      ({trackReResult.prefill.systemId})
+                    </span>
+                  </h3>
+                  <p className="text-on-surface-variant">
+                    Promoted from <strong>{trackReResult.reAdmissionState.sourceClassName}</strong> (Roll #
+                    {trackReResult.reAdmissionState.sourceRollNumber},{' '}
+                    {trackReResult.reAdmissionState.sourceAcademicYear}) &rarr;{' '}
+                    <strong className="text-emerald-900">
+                      {trackReResult.reAdmissionState.targetClassName} ({trackReResult.reAdmissionState.targetAcademicYear})
+                    </strong>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {trackReResult.existingApplication ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSlipModal({
+                            application: trackReResult.existingApplication!,
+                            invoice: trackReResult.existingInvoice || null,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold cursor-pointer"
+                      >
+                        <FileText className="w-4 h-4" />
+                        Print Re-Admission Form &amp; Slip
+                      </button>
+                      {(trackReResult.existingInvoice ||
+                        (trackReResult.existingApplication.paymentSummary?.feeAmount || 0) > 0) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReceiptModal({
+                              application: trackReResult.existingApplication!,
+                              invoice: trackReResult.existingInvoice || null,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-secondary text-on-secondary text-xs font-bold cursor-pointer"
+                        >
+                          <Receipt className="w-4 h-4" />
+                          Dual-Copy Receipt
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPrevYear(trackRePrevYear);
+                        setPrevClass(trackRePrevClass);
+                        setPrevRoll(
+                          trackRePrevRoll ||
+                            String(trackReResult.reAdmissionState?.sourceRollNumber || '')
+                        );
+                        setVerifyBy('systemId');
+                        setVerifySystemId(trackReResult.prefill?.systemId || trackReSystemId);
+                        setLookupResult(trackReResult);
+                        setShowReAdmissionForm(true);
+                        setPortalMode('re-admission');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-primary-container text-on-primary text-xs font-bold cursor-pointer"
+                    >
+                      <UserCheck className="w-4 h-4" />
+                      Generate Re-Admission Form &amp; Cash Slip
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : null
+          )}
         </section>
       )}
 
@@ -1321,6 +1859,7 @@ function AdmissionsContent() {
       {receiptModal && (
         <DualCopyPaymentReceiptModal
           cmsConfig={cmsConfig}
+          admissionFormConfig={admissionFormConfig}
           invoice={receiptModal.invoice}
           application={receiptModal.application}
           onClose={() => setReceiptModal(null)}
@@ -1336,6 +1875,7 @@ function AdmissionsContent() {
         <AdmissionAdmitCardModal
           application={admitCardApp}
           cmsConfig={cmsConfig}
+          admissionFormConfig={admissionFormConfig}
           classObj={
             effectiveClasses.find(
               (c) =>

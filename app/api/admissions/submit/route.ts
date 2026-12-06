@@ -3,6 +3,7 @@ import { COLLECTIONS, bumpSyncVersion, getDb } from '@/lib/server/mongodb';
 import { StoredStudent, ensureSettingsDoc, stripMongoDoc } from '@/lib/server/erp-repository';
 import {
   assertTrustedOrigin,
+  computeAdmissionVerifyToken,
   getSessionFromRequest,
   isAdminSession,
   sanitizeMongoInput,
@@ -10,13 +11,16 @@ import {
 import {
   dispatchAdmissionPaymentSms,
   finalizeAdmissionOrReAdmission,
+  generateNextApplicationCode,
   normalizeDobToIso,
   resolveClassIntakeFees,
   sanitizeStudentPhotoUrl,
   syncAdmissionInvoice,
   uidSuffix,
 } from '@/lib/server/admission-billing-service';
+import { resolveClassForAdmissionSession } from '@/lib/academic-helpers';
 import {
+  getEffectiveAdmissionSchema,
   getEffectiveStudentSchema,
   getFieldRequirement,
   isValidBdBirthReg,
@@ -63,16 +67,16 @@ export async function POST(req: NextRequest) {
     const intakeAnn = settings.admissionFormConfig?.intakeAnnouncement;
     const requestedYear =
       String(p.targetAcademicYear || '').trim() || intakeAnn?.targetAcademicYear || '';
-    const matchingClasses = await db
+    const allClasses = await db
       .collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES)
-      .find({ name: grade })
+      .find({})
       .toArray();
-    const clsObj =
-      (requestedYear
-        ? matchingClasses.find(
-            (c) => c.activeCycle === requestedYear || c.intakeYear === requestedYear
-          )
-        : undefined) || matchingClasses[0] || null;
+    const clsObj = resolveClassForAdmissionSession(
+      allClasses,
+      grade,
+      requestedYear,
+      settings.instituteRules
+    );
 
     if (!isAdmin && applicationType === 'new') {
       if (intakeAnn?.status === 'Announced' && !settings.cmsConfig.isAdmissionOpen) {
@@ -165,20 +169,68 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Dynamic StudentSchema validation
-    const schema = getEffectiveStudentSchema(settings.instituteRules);
+    // Dynamic Admission/Student Schema validation
+    const isNewApp = applicationType === 'new';
+    const schema = isNewApp
+      ? getEffectiveAdmissionSchema(settings.admissionFormConfig, settings.instituteRules)
+      : getEffectiveStudentSchema(settings.instituteRules);
+    const reqOpts = { isAdmissionForm: isNewApp };
+
+    const customFieldsMap =
+      p.customFields && typeof p.customFields === 'object'
+        ? (p.customFields as Record<string, string>)
+        : {};
+    const customAnswersMap =
+      p.customAnswers && typeof p.customAnswers === 'object'
+        ? (p.customAnswers as Record<string, string>)
+        : {};
+
     const schemaCheck: Array<{ key: Parameters<typeof getFieldRequirement>[1]; label: string; value: string }> = [
+      { key: 'avatarUrl', label: 'Applicant Photo', value: String(p.avatarUrl || '').trim() },
       { key: 'phone', label: 'Primary Mobile', value: phone },
       { key: 'dateOfBirth', label: 'Date of Birth', value: String(p.dateOfBirth || '').trim() },
+      { key: 'banglaName', label: 'Student Name (Bangla)', value: String(p.banglaName || '').trim() },
+      { key: 'birthRegOrNid', label: 'Birth Registration Number (17 Digits)', value: birthRegOrNid },
+      { key: 'bloodGroup', label: 'Blood Group', value: String(p.bloodGroup || '').trim() },
       { key: 'fatherName', label: 'Father Name (English)', value: String(p.fatherName || '').trim() },
-      { key: 'motherName', label: 'Mother Name (English)', value: String(p.motherName || '').trim() },
+      { key: 'fatherBanglaName', label: 'Father Name (Bangla)', value: String(p.fatherBanglaName || '').trim() },
+      { key: 'fatherNid', label: 'Father NID', value: fatherNid },
       { key: 'fatherPhone', label: 'Father Mobile', value: fatherPhone },
+      { key: 'fatherProfession', label: 'Father Occupation', value: String(p.fatherOccupation || '').trim() },
+      { key: 'motherName', label: 'Mother Name (English)', value: String(p.motherName || '').trim() },
+      { key: 'motherBanglaName', label: 'Mother Name (Bangla)', value: String(p.motherBanglaName || '').trim() },
+      { key: 'motherNid', label: 'Mother NID', value: motherNid },
       { key: 'motherPhone', label: 'Mother Mobile', value: motherPhone },
+      { key: 'motherProfession', label: 'Mother Occupation', value: String(p.motherOccupation || '').trim() },
       { key: 'presentAddress', label: 'Present Address', value: String(p.presentAddress || '').trim() },
+      { key: 'permanentAddress', label: 'Permanent Address', value: String(p.permanentAddress || '').trim() },
     ];
     for (const item of schemaCheck) {
-      if (getFieldRequirement(schema, item.key) === 'required' && !item.value) {
+      if (getFieldRequirement(schema, item.key, reqOpts) === 'required' && !item.value) {
         return NextResponse.json({ error: `${item.label} is required.` }, { status: 400 });
+      }
+    }
+    if (getFieldRequirement(schema, 'guardianInfo', reqOpts) === 'required' && p.hasLocalGuardian) {
+      if (!String(p.guardianName || '').trim() || !guardianPhone) {
+        return NextResponse.json(
+          { error: 'Local Guardian Name and Mobile are required.' },
+          { status: 400 }
+        );
+      }
+    }
+    for (const cf of schema.customFields || []) {
+      const cfReq = cf.requirement || (cf.required ? 'required' : 'optional');
+      const cfVal = String(customFieldsMap[cf.label] ?? customFieldsMap[cf.id] ?? '').trim();
+      if (cfReq === 'required' && !cfVal) {
+        return NextResponse.json({ error: `${cf.label} is required.` }, { status: 400 });
+      }
+    }
+    if (isNewApp) {
+      for (const af of settings.admissionFormConfig?.customFields || []) {
+        const afVal = String(customAnswersMap[af.label] ?? customAnswersMap[af.id] ?? '').trim();
+        if (af.required && !afVal) {
+          return NextResponse.json({ error: `${af.label} is required.` }, { status: 400 });
+        }
       }
     }
 
@@ -256,7 +308,6 @@ export async function POST(req: NextRequest) {
     }
 
     const appCol = db.collection<AdmissionApplication>(COLLECTIONS.ADMISSIONS);
-    const existingCount = await appCol.countDocuments();
     const parts = applicantName.split(/\s+/);
     const initials = parts.slice(0, 2).map((x) => x[0]?.toUpperCase() || '').join('') || 'NA';
     const nowIso = new Date().toISOString();
@@ -267,17 +318,9 @@ export async function POST(req: NextRequest) {
       linkedStudent?.reAdmissionState?.targetAcademicYear ||
       intake.academicYear;
 
-    const customAnswers =
-      p.customAnswers && typeof p.customAnswers === 'object'
-        ? (p.customAnswers as Record<string, string>)
-        : {};
-    const customFields =
-      p.customFields && typeof p.customFields === 'object'
-        ? (p.customFields as Record<string, string>)
-        : {};
-
     const appId = `app-${uidSuffix()}`;
-    const applicationCode = `APP-${8901 + existingCount}`;
+    const applicationCode = await generateNextApplicationCode(db);
+    const qrToken = computeAdmissionVerifyToken(appId, applicationCode);
 
     const initialPaymentSummary: AdmissionPaymentSummary = {
       feeAmount: intake.feeAmount,
@@ -300,6 +343,7 @@ export async function POST(req: NextRequest) {
       applicantName,
       applicantInitials: initials,
       applicationCode,
+      qrToken,
       applicationType,
       targetAcademicYear: targetYear,
       ...(linkedStudent
@@ -374,8 +418,8 @@ export async function POST(req: NextRequest) {
         ? (p.electiveSubjectIds as string[])
         : undefined,
       optionalFourthSubjectId: String(p.optionalFourthSubjectId || '').trim() || undefined,
-      customFields,
-      customAnswers,
+      customFields: customFieldsMap,
+      customAnswers: customAnswersMap,
       paymentSummary: initialPaymentSummary,
     };
 

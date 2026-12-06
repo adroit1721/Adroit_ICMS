@@ -102,6 +102,10 @@
     size: A4 portrait;
     margin: 6mm;
   }
+  @page admit-card-a4 {
+    size: A4 portrait;
+    margin: 6mm;
+  }
   @page register-a4-portrait {
     size: A4 portrait;
     margin: 10mm;
@@ -122,6 +126,8 @@
   body:has(.a4-dual-receipt-sheet),
   html:has(.a4-admission-slip-sheet),
   body:has(.a4-admission-slip-sheet),
+  html:has(.a4-admit-card-sheet),
+  body:has(.a4-admit-card-sheet),
   html:has(.a4-register-sheet),
   body:has(.a4-register-sheet) {
     width: auto !important;
@@ -132,10 +138,11 @@
     overflow: visible !important;
     background: #ffffff !important;
   }
-  /* Strictly hide every sibling subtree when a marksheet, dual receipt, admission slip, or register sheet is mounted */
+  /* Strictly hide every sibling subtree when a marksheet, dual receipt, admission slip, admit card, or register sheet is mounted */
   body:has(.a4-marksheet-sheet) *:not(:has(.a4-marksheet-sheet)):not(.a4-marksheet-sheet):not(.a4-marksheet-sheet *),
   body:has(.a4-dual-receipt-sheet) *:not(:has(.a4-dual-receipt-sheet)):not(.a4-dual-receipt-sheet):not(.a4-dual-receipt-sheet *),
   body:has(.a4-admission-slip-sheet) *:not(:has(.a4-admission-slip-sheet)):not(.a4-admission-slip-sheet):not(.a4-admission-slip-sheet *),
+  body:has(.a4-admit-card-sheet) *:not(:has(.a4-admit-card-sheet)):not(.a4-admit-card-sheet):not(.a4-admit-card-sheet *),
   body:has(.a4-register-sheet) *:not(:has(.a4-register-sheet)):not(.a4-register-sheet):not(.a4-register-sheet *) {
     display: none !important;
   }
@@ -145,6 +152,7 @@
   body *:has(.a4-marksheet-sheet),
   body *:has(.a4-dual-receipt-sheet),
   body *:has(.a4-admission-slip-sheet),
+  body *:has(.a4-admit-card-sheet),
   body *:has(.a4-register-sheet) {
     position: static !important;
     inset: auto !important;
@@ -190,6 +198,36 @@
     box-shadow: none !important;
     overflow: visible !important;
     box-sizing: border-box !important;
+  }
+  .a4-admit-card-sheet {
+    page: admit-card-a4;
+    width: 198mm !important;
+    max-width: 198mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    box-sizing: border-box !important;
+  }
+  .a4-admit-card-batch-page {
+    page: admit-card-a4;
+    width: 198mm !important;
+    max-width: 198mm !important;
+    margin: 0 auto !important;
+    page-break-after: always !important;
+    break-after: page !important;
+    break-inside: avoid !important;
+  }
+  .a4-admit-card-batch-page:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+  .admit-card-compact {
+    height: 135mm !important;
+    max-height: 135mm !important;
+    overflow: hidden !important;
   }
   .a4-register-sheet {
     page: register-a4-portrait;

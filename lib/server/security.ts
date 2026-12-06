@@ -252,3 +252,27 @@ export function isAdminSession(session: VerifiedSession | null): boolean {
       (session.role === 'Admin' || session.role === 'Institute Manager' || session.role === 'Accountant')
   );
 }
+
+export function computeAdmissionVerifyToken(appId: string, applicationCode: string): string {
+  const payload = `${String(appId || '').trim()}:${String(applicationCode || '').trim().toUpperCase()}`;
+  return crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payload)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+export function verifyAdmissionVerifyToken(
+  appId: string,
+  applicationCode: string,
+  token?: string | null
+): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const clean = token.trim().toLowerCase();
+  if (!/^[a-f0-9]{16}$/.test(clean)) return false;
+  const expected = computeAdmissionVerifyToken(appId, applicationCode);
+  const a = Buffer.from(clean, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}

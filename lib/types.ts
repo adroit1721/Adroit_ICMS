@@ -1325,6 +1325,7 @@ export interface AdmissionApplication {
   waitingRank?: number;
   selectionStatus?: 'applied' | 'admit_issued' | 'selected' | 'waiting' | 'rejected' | 'admitted';
   meritPublished?: boolean;
+  qrToken?: string;
 }
 
 export interface AdmissionIntakeAnnouncement {
@@ -1344,12 +1345,68 @@ export interface AdmissionIntakeAnnouncement {
   closedAt?: string;
 }
 
+export type SignatoryDesignationPreset =
+  | 'Principal'
+  | 'Headmaster'
+  | 'Acting Headmaster'
+  | 'Vice Principal'
+  | 'Admission Coordinator'
+  | 'Convener, Admission Committee'
+  | 'Controller of Examinations'
+  | 'Custom';
+
+export interface AdmissionDocumentSignatory {
+  designationPreset: SignatoryDesignationPreset;
+  customDesignation?: string;
+  personName?: string;
+  showSchoolSeal?: boolean;
+  signatureImageUrl?: string;
+}
+
+export interface AdmissionSignatoriesConfig {
+  applicationForm: AdmissionDocumentSignatory;
+  admitCard: AdmissionDocumentSignatory;
+  paymentReceipt: AdmissionDocumentSignatory;
+}
+
+export interface AdmissionPostSubmitConfig {
+  headline: string;
+  cashCounterSteps: string;
+  mfsVerificationSteps: string;
+  admitDownloadNote: string;
+  helplineText?: string;
+}
+
+export interface AdmitCardTemplateConfig {
+  paperLayout: 'single-a4' | 'two-up-a4';
+  title: string;
+  subtitle?: string;
+  borderStyle: 'double' | 'classic' | 'minimal';
+  accentColor: 'slate' | 'maroon' | 'navy' | 'emerald';
+  showCrest: boolean;
+  showWatermark: boolean;
+  watermarkOpacity: number;
+  showPhoto: boolean;
+  showBanglaName: boolean;
+  showParents: boolean;
+  showDob: boolean;
+  showPhone: boolean;
+  showShiftGroup: boolean;
+  showRoomSeat: boolean;
+  showQrVerification: boolean;
+  instructions: string[];
+}
+
 export interface AdmissionFormConfig {
   heading: string;
   instructions: string;
   signatoryName: string;
   signatoryTitle: string;
   intakeAnnouncement?: AdmissionIntakeAnnouncement;
+  admissionSchemaConfig?: StudentSchemaConfig;
+  postSubmitInstructions?: AdmissionPostSubmitConfig;
+  admitCardTemplate?: AdmitCardTemplateConfig;
+  signatories?: AdmissionSignatoriesConfig;
   customFields: Array<{
     id: string;
     label: string;

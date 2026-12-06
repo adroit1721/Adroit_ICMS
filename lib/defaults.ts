@@ -218,8 +218,60 @@ export const DEFAULT_ADMISSION_FORM_CONFIG: AdmissionFormConfig = {
   heading: 'Candidate Registration Form',
   instructions:
     'Complete accurate candidate details matching birth certificate and previous academic transcript records.',
-  signatoryName: 'Principal',
-  signatoryTitle: 'Admissions Committee',
+  signatoryName: 'Principal / Headmaster',
+  signatoryTitle: 'Head of Institution',
+  postSubmitInstructions: {
+    headline: 'Your application has been registered. Save your Application ID carefully.',
+    cashCounterSteps:
+      'Print your A4 Application Form & Counter Cash Slip and pay the admission fee at the school office cash counter during office hours (Sun–Thu, 9:00 AM – 3:00 PM).',
+    mfsVerificationSteps:
+      'Your MFS Transaction ID (TrxID) is queued for accounts verification. Once confirmed, an SMS & receipt confirmation will unlock automatically.',
+    admitDownloadNote:
+      'After fee payment is received by the office counter (or MFS is verified), return to the Admissions Portal → Download Admit Card and enter your Application ID to print your Test Admit Card.',
+    helplineText: 'For assistance, contact the Admissions Office with your Application ID.',
+  },
+  admitCardTemplate: {
+    paperLayout: 'single-a4',
+    title: 'ADMISSION TEST ADMIT CARD',
+    subtitle: 'Official Examination Entry Pass',
+    borderStyle: 'double',
+    accentColor: 'slate',
+    showCrest: true,
+    showWatermark: true,
+    watermarkOpacity: 6,
+    showPhoto: true,
+    showBanglaName: true,
+    showParents: true,
+    showDob: true,
+    showPhone: true,
+    showShiftGroup: true,
+    showRoomSeat: true,
+    showQrVerification: true,
+    instructions: [
+      'Candidates must bring this original printed Admit Card to the examination hall.',
+      'Report to the assigned examination room at least 30 minutes before the scheduled time.',
+      'Use a black ballpoint pen for written answers. 2B pencil may be used for diagrams or MCQ sheets.',
+      'Mobile phones, smartwatches, programmable calculators, or unauthorized papers are strictly forbidden.',
+      'Final merit and waiting lists will be published online via Track & Print Slip and on the campus notice board.',
+    ],
+  },
+  signatories: {
+    applicationForm: {
+      designationPreset: 'Principal',
+      personName: 'Head of Institution',
+      showSchoolSeal: true,
+    },
+    admitCard: {
+      designationPreset: 'Convener, Admission Committee',
+      personName: 'Head of Institution',
+      showSchoolSeal: true,
+    },
+    paymentReceipt: {
+      designationPreset: 'Admission Coordinator',
+      personName: 'Accounts & Cash Counter',
+      showSchoolSeal: false,
+    },
+  },
   customFields: [],
 };
 

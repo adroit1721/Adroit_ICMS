@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { COLLECTIONS, bumpSyncVersion, getDb } from '@/lib/server/mongodb';
 import {
   assertTrustedOrigin,
+  computeAdmissionVerifyToken,
   encryptAdminPin,
   getSessionFromRequest,
   hashPassword,
@@ -27,6 +28,8 @@ import {
 import { invalidatePublicBrandingCache } from '@/lib/server/public-branding';
 import {
   finalizeAdmissionOrReAdmission,
+  generateBatchApplicationCodes,
+  generateNextApplicationCode,
   normalizeDobToIso,
   sanitizeStudentPhotoUrl,
 } from '@/lib/server/admission-billing-service';
@@ -169,14 +172,16 @@ export async function POST(req: NextRequest) {
       if (!applicantName) {
         return NextResponse.json({ error: 'Applicant name is required.' }, { status: 400 });
       }
-      const existingCount = await db.collection(COLLECTIONS.ADMISSIONS).countDocuments();
       const parts = applicantName.split(/\s+/);
       const initials = parts.slice(0, 2).map((p) => p[0]?.toUpperCase() || '').join('') || 'NA';
+      const appId = `app-${uidSuffix()}`;
+      const applicationCode = await generateNextApplicationCode(db);
       const newApp: AdmissionApplication = {
-        id: `app-${uidSuffix()}`,
+        id: appId,
         applicantName,
         applicantInitials: initials,
-        applicationCode: `APP-${8901 + existingCount}`,
+        applicationCode,
+        qrToken: computeAdmissionVerifyToken(appId, applicationCode),
         grade: String(payload.grade || 'Class 6'),
         appliedTime: new Date().toISOString().slice(0, 10),
         score: typeof payload.score === 'string' && payload.score.trim() ? payload.score.trim() : 'Awaiting Assessment',
@@ -988,7 +993,45 @@ export async function POST(req: NextRequest) {
 
       case 'updateAdmissionFormConfig': {
         const currentSettings = await ensureSettingsDoc(db);
-        const nextCfg = { ...currentSettings.admissionFormConfig, ...(payload.updates as Partial<AdmissionFormConfig>) };
+        const updates = (payload.updates || {}) as Partial<AdmissionFormConfig>;
+        const nextCfg: AdmissionFormConfig = {
+          ...currentSettings.admissionFormConfig,
+          ...updates,
+          ...(updates.postSubmitInstructions
+            ? {
+                postSubmitInstructions: {
+                  ...(currentSettings.admissionFormConfig.postSubmitInstructions || {}),
+                  ...updates.postSubmitInstructions,
+                } as AdmissionFormConfig['postSubmitInstructions'],
+              }
+            : {}),
+          ...(updates.admitCardTemplate
+            ? {
+                admitCardTemplate: {
+                  ...(currentSettings.admissionFormConfig.admitCardTemplate || {}),
+                  ...updates.admitCardTemplate,
+                } as AdmissionFormConfig['admitCardTemplate'],
+              }
+            : {}),
+          ...(updates.signatories
+            ? {
+                signatories: {
+                  applicationForm: {
+                    ...(currentSettings.admissionFormConfig.signatories?.applicationForm || {}),
+                    ...(updates.signatories.applicationForm || {}),
+                  } as NonNullable<AdmissionFormConfig['signatories']>['applicationForm'],
+                  admitCard: {
+                    ...(currentSettings.admissionFormConfig.signatories?.admitCard || {}),
+                    ...(updates.signatories.admitCard || {}),
+                  } as NonNullable<AdmissionFormConfig['signatories']>['admitCard'],
+                  paymentReceipt: {
+                    ...(currentSettings.admissionFormConfig.signatories?.paymentReceipt || {}),
+                    ...(updates.signatories.paymentReceipt || {}),
+                  } as NonNullable<AdmissionFormConfig['signatories']>['paymentReceipt'],
+                },
+              }
+            : {}),
+        };
         await settingsCol.updateOne(
           { _id: 'primary' },
           { $set: { admissionFormConfig: nextCfg, updatedAt: new Date().toISOString() } }
@@ -2257,16 +2300,20 @@ export async function POST(req: NextRequest) {
       case 'bulkImportAdmissions': {
         const items = Array.isArray(payload.items) ? (payload.items as Array<Partial<AdmissionApplication>>) : [];
         const col = db.collection<AdmissionApplication>(COLLECTIONS.ADMISSIONS);
-        const count = await col.countDocuments();
+        const codes = await generateBatchApplicationCodes(db, items.length);
         const created: AdmissionApplication[] = items.map((data, idx) => {
           const name = String(data.applicantName || 'Candidate').trim();
           const parts = name.split(/\s+/);
+          const appId = `app-${uidSuffix()}-${idx}`;
+          const applicationCode = codes[idx] || `APP-${Date.now().toString().slice(-6)}-${idx}`;
           return {
-            id: `app-${uidSuffix()}-${idx}`,
+            id: appId,
             applicantName: name,
             applicantInitials: parts.slice(0, 2).map((p) => p[0]?.toUpperCase() || '').join('') || 'NA',
-            applicationCode: `APP-${8901 + count + idx}`,
+            applicationCode,
+            qrToken: computeAdmissionVerifyToken(appId, applicationCode),
             grade: String(data.grade || 'Class 6'),
+            targetAcademicYear: data.targetAcademicYear ? String(data.targetAcademicYear).trim() : undefined,
             appliedTime: 'CSV Import',
             score: String(data.score || 'Under Review'),
             status: 'Under Review',

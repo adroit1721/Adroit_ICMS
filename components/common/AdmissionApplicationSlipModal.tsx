@@ -8,7 +8,11 @@ import {
   CMSConfig,
   StudentInvoice,
 } from '@/lib/types';
-import { formatDateDDMMYYYY, formatGroupSectionDisplay } from '@/lib/academic-helpers';
+import {
+  formatDateDDMMYYYY,
+  formatGroupSectionDisplay,
+  resolveAdmissionSignatory,
+} from '@/lib/academic-helpers';
 import { generateQrDataUrl } from '@/lib/qr';
 
 interface AdmissionApplicationSlipModalProps {
@@ -31,12 +35,16 @@ export default function AdmissionApplicationSlipModal({
   const [qrUrl, setQrUrl] = useState('');
 
   useEffect(() => {
+    const vtParam = application.qrToken ? `&vt=${encodeURIComponent(application.qrToken)}` : '';
     const verifyText =
       typeof window !== 'undefined'
-        ? `${window.location.origin}/admissions?code=${encodeURIComponent(application.applicationCode)}`
+        ? `${window.location.origin}/admissions?code=${encodeURIComponent(application.applicationCode)}${vtParam}`
         : application.applicationCode;
     void generateQrDataUrl(verifyText).then(setQrUrl);
-  }, [application.applicationCode]);
+  }, [application.applicationCode, application.qrToken]);
+
+  const signatory = resolveAdmissionSignatory(admissionFormConfig, 'applicationForm', cmsConfig);
+  const postInstr = admissionFormConfig.postSubmitInstructions;
 
   const isReAdmission = application.applicationType === 're-admission';
   const feeAmount = invoice?.totalPayable ?? application.paymentSummary?.feeAmount ?? 0;
@@ -311,17 +319,44 @@ export default function AdmissionApplicationSlipModal({
           </div>
         </div>
 
+        {postInstr && (postInstr.cashCounterSteps || postInstr.admitDownloadNote) && (
+          <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-[10px] text-slate-700 space-y-1">
+            <div className="font-bold text-slate-900 uppercase tracking-wider">
+              {postInstr.headline || 'Next Steps & Counter Instructions'}
+            </div>
+            {postInstr.cashCounterSteps && <div>&bull; {postInstr.cashCounterSteps}</div>}
+            {postInstr.admitDownloadNote && <div>&bull; {postInstr.admitDownloadNote}</div>}
+            {postInstr.helplineText && (
+              <div className="font-mono text-[9.5px] text-slate-600">{postInstr.helplineText}</div>
+            )}
+          </div>
+        )}
+
         {/* Signatory Footer */}
-        <div className="pt-8 flex items-end justify-between text-xs border-t border-slate-200">
+        <div className="pt-6 flex items-end justify-between text-xs border-t border-slate-200">
           <div>
             <div className="w-40 border-b border-slate-700 mb-1" />
             <div className="font-semibold text-slate-800">Student / Guardian Signature</div>
             <div className="text-[10px] text-slate-500">Submitted: {application.appliedTime}</div>
           </div>
+          {signatory.showSchoolSeal && (
+            <div className="w-14 h-14 rounded-full border border-dashed border-slate-400 flex items-center justify-center text-[8px] text-slate-500 uppercase font-semibold text-center leading-tight">
+              Institute<br />Seal
+            </div>
+          )}
           <div className="text-right">
+            {signatory.signatureImageUrl && (
+              <img
+                src={signatory.signatureImageUrl}
+                alt={signatory.designation}
+                className="h-8 ml-auto mb-1 object-contain"
+                referrerPolicy="no-referrer"
+              />
+            )}
             <div className="w-44 border-b border-slate-700 mb-1 ml-auto" />
-            <div className="font-bold text-slate-900">{admissionFormConfig.signatoryName}</div>
-            <div className="text-[10px] text-slate-600">{admissionFormConfig.signatoryTitle}</div>
+            {signatory.name && <div className="font-bold text-slate-900">{signatory.name}</div>}
+            <div className="font-semibold text-slate-800">{signatory.designation}</div>
+            <div className="text-[10px] text-slate-500">{cmsConfig.schoolName}</div>
           </div>
         </div>
       </div>

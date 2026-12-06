@@ -11,14 +11,19 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   GraduationCap,
+  LayoutTemplate,
   Lock,
   Megaphone,
+  Palette,
+  PenTool,
   Plus,
   Printer,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Settings2,
@@ -34,29 +39,58 @@ import {
 import { useERPStore } from '@/lib/store';
 import {
   formatGroupSectionDisplay,
+  getAvailableAdmissionSessions,
   getEffectiveSectionsForClassGroup,
-  getInstituteAcademicSessions,
   isSingleBatchCohort,
+  resolveClassForAdmissionSession,
 } from '@/lib/academic-helpers';
 import {
   AcademicClass,
   AcademicGroup,
   AdmissionApplication,
+  AdmissionDocumentSignatory,
   AdmissionFeeItem,
+  AdmissionPostSubmitConfig,
+  AdmissionSignatoriesConfig,
+  AdmitCardTemplateConfig,
   GenderType,
   ReligionGroup,
   ShiftType,
+  SignatoryDesignationPreset,
   Student,
+  StudentFieldRequirement,
   StudentInvoice,
+  StudentSchemaConfig,
 } from '@/lib/types';
 import {
+  ADMISSION_CONTROLLABLE_SCHEMA_FIELDS,
+  ADMISSION_LOCKED_REQUIRED_KEYS,
+  ADMISSION_SIS_ONLY_FIELD_KEYS,
+  DEFAULT_ADMISSION_SCHEMA_CONFIG,
+  getEffectiveAdmissionSchema,
+  getEffectiveStudentSchema,
   getNextStudentSystemIdFromStudents,
   resolveAcademicYearDigits,
 } from '@/lib/student-schema';
+import { DEFAULT_ADMISSION_FORM_CONFIG } from '@/lib/defaults';
 import StudentSchemaAdmissionForm from '@/components/common/StudentSchemaAdmissionForm';
 import AdmissionApplicationSlipModal from '@/components/common/AdmissionApplicationSlipModal';
 import DualCopyPaymentReceiptModal from '@/components/common/DualCopyPaymentReceiptModal';
-import AdmissionAdmitCardModal from '@/components/common/AdmissionAdmitCardModal';
+import AdmissionAdmitCardModal, {
+  AdmitCardSheet,
+  BulkAdmitCardPrintModal,
+} from '@/components/common/AdmissionAdmitCardModal';
+
+const SIGNATORY_DESIGNATION_PRESETS: SignatoryDesignationPreset[] = [
+  'Principal',
+  'Headmaster',
+  'Acting Headmaster',
+  'Vice Principal',
+  'Admission Coordinator',
+  'Convener, Admission Committee',
+  'Controller of Examinations',
+  'Custom',
+];
 
 function parseCsvRow(line: string): string[] {
   const result: string[] = [];
@@ -134,6 +168,8 @@ function AdmissionsTabInner() {
   const [reAdmissionFilter, setReAdmissionFilter] = useState<
     'all' | 'Pending Re-admission' | 'Submitted' | 'Completed'
   >('all');
+  const [reAdmissionYearFilter, setReAdmissionYearFilter] = useState<string>('ALL');
+  const [queueYearFilter, setQueueYearFilter] = useState<string>('ALL');
   const [reAdmissionSearch, setReAdmissionSearch] = useState('');
   const [queueSearch, setQueueSearch] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -143,6 +179,8 @@ function AdmissionsTabInner() {
   const [reAdmissionStudent, setReAdmissionStudent] = useState<Student | null>(null);
   const [showWalkInModal, setShowWalkInModal] = useState(false);
   const [admitCardApp, setAdmitCardApp] = useState<AdmissionApplication | null>(null);
+  const [bulkAdmitApps, setBulkAdmitApps] = useState<AdmissionApplication[] | null>(null);
+  const [previewAdmitApp, setPreviewAdmitApp] = useState<AdmissionApplication | null>(null);
   const [slipModal, setSlipModal] = useState<{
     application: AdmissionApplication;
     invoice?: StudentInvoice | null;
@@ -181,7 +219,15 @@ function AdmissionsTabInner() {
 
   const studentIdPrefix = instituteRules?.studentIdPrefix || 'AG';
   const activeAcademicYear = instituteRules?.activeAcademicYear || String(new Date().getFullYear());
-  const sessionList = useMemo(() => getInstituteAcademicSessions(instituteRules), [instituteRules]);
+  const sessionList = useMemo(
+    () =>
+      getAvailableAdmissionSessions(
+        instituteRules,
+        admissionFormConfig.intakeAnnouncement,
+        academicClasses.map((c) => c.intakeYear || c.activeCycle)
+      ),
+    [instituteRules, admissionFormConfig.intakeAnnouncement, academicClasses]
+  );
   const previewStudentId = getNextStudentSystemIdFromStudents(
     students,
     studentIdPrefix,
@@ -252,14 +298,13 @@ function AdmissionsTabInner() {
   const [examBusy, setExamBusy] = useState<'issue' | 'save' | 'publish' | null>(null);
 
   const selectedExamClassObj = useMemo(() => {
-    const byYearAndName =
-      examFilterYear !== 'ALL'
-        ? academicClasses.find(
-            (c) => c.name === examFilterGrade && (c.activeCycle === examFilterYear || c.intakeYear === examFilterYear)
-          )
-        : undefined;
-    return byYearAndName || academicClasses.find((c) => c.name === examFilterGrade);
-  }, [academicClasses, examFilterGrade, examFilterYear]);
+    return resolveClassForAdmissionSession(
+      academicClasses,
+      examFilterGrade,
+      examFilterYear !== 'ALL' ? examFilterYear : undefined,
+      instituteRules
+    );
+  }, [academicClasses, examFilterGrade, examFilterYear, instituteRules]);
 
   const examCandidates = useMemo(() => {
     return admissions
@@ -282,13 +327,89 @@ function AdmissionsTabInner() {
       });
   }, [admissions, examFilterGrade, examFilterYear]);
 
-  // Custom form designer local state
+  // Custom form, field matrix, instructions, signatories & admit card designer state
+  const [designSection, setDesignSection] = useState<'fields' | 'instructions' | 'admit'>('fields');
   const [formHeading, setFormHeading] = useState(admissionFormConfig.heading);
   const [formInstructions, setFormInstructions] = useState(admissionFormConfig.instructions);
   const [formSignatoryName, setFormSignatoryName] = useState(admissionFormConfig.signatoryName);
   const [formSignatoryTitle, setFormSignatoryTitle] = useState(admissionFormConfig.signatoryTitle);
   const [customFields, setCustomFields] = useState(admissionFormConfig.customFields);
   const [newFieldLabel, setNewFieldLabel] = useState('');
+
+  const sisMasterSchema = useMemo(
+    () => getEffectiveStudentSchema(instituteRules),
+    [instituteRules]
+  );
+
+  const [admissionSchemaConfig, setAdmissionSchemaConfig] = useState<StudentSchemaConfig>(() =>
+    getEffectiveAdmissionSchema(admissionFormConfig, instituteRules)
+  );
+
+  const [postSubmitInstructions, setPostSubmitInstructions] = useState<AdmissionPostSubmitConfig>(() => ({
+    ...DEFAULT_ADMISSION_FORM_CONFIG.postSubmitInstructions!,
+    ...(admissionFormConfig.postSubmitInstructions || {}),
+  }));
+
+  const [signatories, setSignatories] = useState<AdmissionSignatoriesConfig>(() => ({
+    applicationForm: {
+      ...DEFAULT_ADMISSION_FORM_CONFIG.signatories!.applicationForm,
+      personName:
+        admissionFormConfig.signatories?.applicationForm?.personName ||
+        admissionFormConfig.signatoryName ||
+        cmsConfig.principalName ||
+        'Head of Institution',
+      ...(admissionFormConfig.signatories?.applicationForm || {}),
+    },
+    admitCard: {
+      ...DEFAULT_ADMISSION_FORM_CONFIG.signatories!.admitCard,
+      ...(admissionFormConfig.signatories?.admitCard || {}),
+    },
+    paymentReceipt: {
+      ...DEFAULT_ADMISSION_FORM_CONFIG.signatories!.paymentReceipt,
+      ...(admissionFormConfig.signatories?.paymentReceipt || {}),
+    },
+  }));
+
+  const [admitCardTemplate, setAdmitCardTemplate] = useState<AdmitCardTemplateConfig>(() => {
+    const base = DEFAULT_ADMISSION_FORM_CONFIG.admitCardTemplate!;
+    const raw = (admissionFormConfig.admitCardTemplate || {}) as Omit<
+      Partial<AdmitCardTemplateConfig>,
+      'paperLayout' | 'borderStyle' | 'accentColor'
+    > & {
+      paperLayout?: string;
+      borderStyle?: string;
+      accentColor?: string;
+    };
+    const normalizedLayout: AdmitCardTemplateConfig['paperLayout'] =
+      raw.paperLayout === 'two-up-a4' || raw.paperLayout === 'a4-double'
+        ? 'two-up-a4'
+        : 'single-a4';
+    const normalizedBorder: AdmitCardTemplateConfig['borderStyle'] =
+      raw.borderStyle === 'classic' || raw.borderStyle === 'modern-clean'
+        ? 'classic'
+        : raw.borderStyle === 'minimal'
+        ? 'minimal'
+        : 'double';
+    const normalizedAccent: AdmitCardTemplateConfig['accentColor'] =
+      raw.accentColor === 'maroon' || raw.accentColor === 'navy' || raw.accentColor === 'emerald'
+        ? raw.accentColor
+        : 'slate';
+    const rawOp = Number(raw.watermarkOpacity ?? base.watermarkOpacity);
+    const normalizedOp = rawOp > 0 && rawOp <= 1 ? Math.round(rawOp * 100) : Math.round(rawOp || 6);
+    return {
+      ...base,
+      ...raw,
+      paperLayout: normalizedLayout,
+      borderStyle: normalizedBorder,
+      accentColor: normalizedAccent,
+      watermarkOpacity: Math.min(18, Math.max(2, normalizedOp)),
+      instructions:
+        Array.isArray(raw.instructions) && raw.instructions.length > 0
+          ? raw.instructions
+          : base.instructions,
+    };
+  });
+  const [newAdmitInstruction, setNewAdmitInstruction] = useState('');
 
   const showToast = (msg: string) => {
     setFeedback(msg);
@@ -322,19 +443,26 @@ function AdmissionsTabInner() {
   const filteredPromotedCohort = useMemo(() => {
     const q = reAdmissionSearch.trim().toLowerCase();
     return promotedCohortStudents.filter((s) => {
+      const rs = s.reAdmissionState;
       const matchesStatus =
-        reAdmissionFilter === 'all' ? true : s.reAdmissionState?.status === reAdmissionFilter;
+        reAdmissionFilter === 'all' ? true : rs?.status === reAdmissionFilter;
       if (!matchesStatus) return false;
+      if (reAdmissionYearFilter !== 'ALL') {
+        const matchesYear =
+          rs?.targetAcademicYear === reAdmissionYearFilter ||
+          rs?.sourceAcademicYear === reAdmissionYearFilter;
+        if (!matchesYear) return false;
+      }
       if (!q) return true;
       return (
         s.fullName.toLowerCase().includes(q) ||
         s.systemId.toLowerCase().includes(q) ||
         (s.phone || '').toLowerCase().includes(q) ||
-        String(s.reAdmissionState?.sourceRollNumber || s.rollNumber).includes(q) ||
-        String(s.reAdmissionState?.targetClassName || '').toLowerCase().includes(q)
+        String(rs?.sourceRollNumber || s.rollNumber).includes(q) ||
+        String(rs?.targetClassName || '').toLowerCase().includes(q)
       );
     });
-  }, [promotedCohortStudents, reAdmissionFilter, reAdmissionSearch]);
+  }, [promotedCohortStudents, reAdmissionFilter, reAdmissionYearFilter, reAdmissionSearch]);
 
   const pendingReAdmissionCount = promotedCohortStudents.filter(
     (s) => s.reAdmissionState?.status === 'Pending Re-admission'
@@ -354,6 +482,7 @@ function AdmissionsTabInner() {
     return admissions.filter((a) => {
       const matchesStatus = admissionFilter === 'all' ? true : a.status === admissionFilter;
       if (!matchesStatus) return false;
+      if (queueYearFilter !== 'ALL' && a.targetAcademicYear !== queueYearFilter) return false;
       if (!q) return true;
       return (
         a.applicantName.toLowerCase().includes(q) ||
@@ -363,7 +492,7 @@ function AdmissionsTabInner() {
         (a.paymentSummary?.trxId || '').toLowerCase().includes(q)
       );
     });
-  }, [admissions, admissionFilter, queueSearch]);
+  }, [admissions, admissionFilter, queueYearFilter, queueSearch]);
 
   const findAppAndInvoiceForStudent = (stu: Student) => {
     const app =
@@ -535,16 +664,50 @@ function AdmissionsTabInner() {
     }
   };
 
+  const handleSyncAdmissionFieldsFromSis = () => {
+    const syncedFields: Record<string, StudentFieldRequirement> = {
+      ...DEFAULT_ADMISSION_SCHEMA_CONFIG.fields,
+    };
+    for (const [k, v] of Object.entries(sisMasterSchema.fields)) {
+      if (ADMISSION_SIS_ONLY_FIELD_KEYS.has(k as never)) continue;
+      if (v === 'required' || v === 'optional' || v === 'hidden') {
+        syncedFields[k] = v;
+      }
+    }
+    for (const locked of ADMISSION_LOCKED_REQUIRED_KEYS) {
+      syncedFields[locked] = 'required';
+    }
+    setAdmissionSchemaConfig({
+      fields: syncedFields,
+      customFields: sisMasterSchema.customFields || [],
+    });
+    showToast('Copied field defaults from Student Management SIS Schema. Click Save to apply.');
+  };
+
   const handleSaveFormDesign = (e: React.FormEvent) => {
     e.preventDefault();
+    const appSig = signatories.applicationForm;
+    const syncedDesignation =
+      appSig.designationPreset === 'Custom'
+        ? (appSig.customDesignation || '').trim() || formSignatoryTitle || 'Head of Institution'
+        : appSig.designationPreset;
+    const syncedName = (appSig.personName || '').trim() || formSignatoryName || 'Principal';
+
+    setFormSignatoryName(syncedName);
+    setFormSignatoryTitle(syncedDesignation);
+
     updateAdmissionFormConfig({
       heading: formHeading,
       instructions: formInstructions,
-      signatoryName: formSignatoryName,
-      signatoryTitle: formSignatoryTitle,
+      signatoryName: syncedName,
+      signatoryTitle: syncedDesignation,
       customFields,
+      admissionSchemaConfig,
+      postSubmitInstructions,
+      signatories,
+      admitCardTemplate,
     });
-    showToast('Admission form layout, custom fields, and signatories saved.');
+    showToast('Admission form fields, instructions, signatories, and Admit Card designer saved.');
   };
 
   const getDraftForClass = (cls: AcademicClass): AcademicClass => {
@@ -992,7 +1155,7 @@ function AdmissionsTabInner() {
           }`}
         >
           <Settings2 className="w-4 h-4" />
-          Form &amp; Signatories
+          Fields, Signatories &amp; Admit Design
         </button>
       </div>
 
@@ -1006,16 +1169,30 @@ function AdmissionsTabInner() {
       {/* SUB-TAB 1: PROMOTED & RE-ADMISSION COHORT */}
       {subTab === 're-admission' && (
         <div className="space-y-4 no-print">
-          <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="relative w-full md:w-80">
-              <Search className="w-4 h-4 absolute left-3 top-2.5 text-on-surface-variant" />
-              <input
-                type="text"
-                placeholder="Search by Name, System ID, Old Roll, Class..."
-                value={reAdmissionSearch}
-                onChange={(e) => setReAdmissionSearch(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
-              />
+          <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 absolute left-3 top-2.5 text-on-surface-variant" />
+                <input
+                  type="text"
+                  placeholder="Search by Name, System ID, Old Roll, Class..."
+                  value={reAdmissionSearch}
+                  onChange={(e) => setReAdmissionSearch(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
+                />
+              </div>
+              <select
+                value={reAdmissionYearFilter}
+                onChange={(e) => setReAdmissionYearFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-bold text-on-surface"
+              >
+                <option value="ALL">All Academic Years</option>
+                {sessionList.map((s) => (
+                  <option key={s.year} value={s.year}>
+                    Session {s.year} {s.isCurrent ? '(Active)' : ''}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1232,6 +1409,19 @@ function AdmissionsTabInner() {
                   className="pl-8 pr-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs w-48"
                 />
               </div>
+
+              <select
+                value={queueYearFilter}
+                onChange={(e) => setQueueYearFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-bold text-on-surface"
+              >
+                <option value="ALL">All Intake Years</option>
+                {sessionList.map((s) => (
+                  <option key={s.year} value={s.year}>
+                    Intake {s.year} {s.isCurrent ? '(Active)' : ''}
+                  </option>
+                ))}
+              </select>
 
               <select
                 value={admissionFilter}
@@ -1642,6 +1832,33 @@ function AdmissionsTabInner() {
                 <button
                   type="button"
                   disabled={examBusy !== null || examCandidates.length === 0}
+                  onClick={() => {
+                    const eligible = examCandidates.filter((c) => {
+                      const feeAmt = c.paymentSummary?.feeAmount ?? 0;
+                      const cleared =
+                        feeAmt <= 0 ||
+                        c.paymentSummary?.paymentStatus === 'Paid' ||
+                        c.paymentSummary?.paymentStatus === 'Not Required' ||
+                        c.paymentSummary?.paymentChannel === 'Waived';
+                      return cleared && (c.admitCardIssued || Boolean(c.testRollNumber));
+                    });
+                    if (eligible.length === 0) {
+                      showToast(
+                        'No fee-paid candidates with issued Admit Cards in this filter yet. Click "Issue Admit Cards" after fee payment.'
+                      );
+                      return;
+                    }
+                    setBulkAdmitApps(eligible);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface-container hover:bg-surface-container-high border border-outline-variant/30 text-on-surface text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5 text-indigo-700" />
+                  Bulk Print Admit Cards
+                </button>
+
+                <button
+                  type="button"
+                  disabled={examBusy !== null || examCandidates.length === 0}
                   onClick={() => void handleIssueAdmitCardsBatch()}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                 >
@@ -1899,22 +2116,24 @@ function AdmissionsTabInner() {
                 <label className="block font-semibold text-on-surface-variant mb-1">
                   Target Intake Year / Session *
                 </label>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    list="intake-year-suggestions"
-                    value={annTargetYear}
-                    onChange={(e) => setAnnTargetYear(e.target.value)}
-                    placeholder="e.g. 2027"
-                    className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono font-bold tabular-nums"
-                  />
-                  <datalist id="intake-year-suggestions">
-                    <option value={defaultNextIntakeYear} />
-                    {sessionList.map((s) => (
-                      <option key={s.year} value={s.year} />
-                    ))}
-                  </datalist>
-                </div>
+                <select
+                  value={annTargetYear}
+                  onChange={(e) => setAnnTargetYear(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono font-bold tabular-nums"
+                >
+                  {!sessionList.some((s) => s.year === annTargetYear) && annTargetYear && (
+                    <option value={annTargetYear}>{annTargetYear}</option>
+                  )}
+                  {!sessionList.some((s) => s.year === defaultNextIntakeYear) &&
+                    defaultNextIntakeYear !== annTargetYear && (
+                      <option value={defaultNextIntakeYear}>{defaultNextIntakeYear} (Upcoming)</option>
+                    )}
+                  {sessionList.map((s) => (
+                    <option key={s.year} value={s.year}>
+                      {s.year} ({s.status})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="sm:col-span-2">
@@ -2268,11 +2487,10 @@ function AdmissionsTabInner() {
                     </div>
                     <div>
                       <label className="block font-semibold text-on-surface-variant mb-1">
-                        Intake Year
+                        Intake Session / Year
                       </label>
-                      <input
-                        type="text"
-                        value={draft.intakeYear || ''}
+                      <select
+                        value={draft.intakeYear || activeAcademicYear}
                         onChange={(e) =>
                           updateClassDraft(cls.id, (p) => ({
                             ...p,
@@ -2280,7 +2498,17 @@ function AdmissionsTabInner() {
                           }))
                         }
                         className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono font-bold tabular-nums"
-                      />
+                      >
+                        {draft.intakeYear &&
+                          !sessionList.some((s) => s.year === draft.intakeYear) && (
+                            <option value={draft.intakeYear}>{draft.intakeYear}</option>
+                          )}
+                        {sessionList.map((s) => (
+                          <option key={s.year} value={s.year}>
+                            {s.year} ({s.status})
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label className="block font-semibold text-on-surface-variant mb-1">
@@ -2493,130 +2721,841 @@ function AdmissionsTabInner() {
         </div>
       )}
 
-      {/* SUB-TAB 4: ADMISSION FORM & SIGNATORY CUSTOMIZER */}
+      {/* SUB-TAB 4: FIELD CONTROL MATRIX, POST-SUBMIT INSTRUCTIONS, SIGNATORIES & ADMIT DESIGNER */}
       {subTab === 'form-design' && (
-        <form
-          onSubmit={handleSaveFormDesign}
-          className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-6 space-y-5 no-print"
-        >
-          <h2 className="text-base font-bold text-on-surface border-b border-outline-variant/20 pb-3">
-            Customize Public Admission Form &amp; Signatories
-          </h2>
+        <form onSubmit={handleSaveFormDesign} className="space-y-5 no-print">
+          {/* Studio Sub-Navigation + Global Save */}
+          <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5 bg-surface-container-low p-1 rounded-xl border border-outline-variant/20">
+              <button
+                type="button"
+                onClick={() => setDesignSection('fields')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  designSection === 'fields'
+                    ? 'bg-primary-container text-on-primary shadow-xs'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                Form Field Control Matrix
+              </button>
+              <button
+                type="button"
+                onClick={() => setDesignSection('instructions')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  designSection === 'instructions'
+                    ? 'bg-primary-container text-on-primary shadow-xs'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                <PenTool className="w-3.5 h-3.5" />
+                Instructions &amp; Signatories
+              </button>
+              <button
+                type="button"
+                onClick={() => setDesignSection('admit')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                  designSection === 'admit'
+                    ? 'bg-primary-container text-on-primary shadow-xs'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                <LayoutTemplate className="w-3.5 h-3.5" />
+                Admit Card Designer
+              </button>
+            </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <div>
-              <label className="block font-semibold text-on-surface-variant mb-1">Form Title</label>
-              <input
-                type="text"
-                value={formHeading}
-                onChange={(e) => setFormHeading(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-on-surface-variant mb-1">
-                Admission Signatory Name
-              </label>
-              <input
-                type="text"
-                value={formSignatoryName}
-                onChange={(e) => setFormSignatoryName(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-sm"
-              />
-            </div>
-            <div className="md:col-span-2">
-              <label className="block font-semibold text-on-surface-variant mb-1">
-                Signatory Designation / Office Title
-              </label>
-              <input
-                type="text"
-                value={formSignatoryTitle}
-                onChange={(e) => setFormSignatoryTitle(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-sm"
-              />
-            </div>
-            <div className="md:col-span-2">
-              <label className="block font-semibold text-on-surface-variant mb-1">
-                Applicant Instructions
-              </label>
-              <textarea
-                rows={3}
-                value={formInstructions}
-                onChange={(e) => setFormInstructions(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-sm"
-              />
-            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold shadow-sm cursor-pointer shrink-0"
+            >
+              <Save className="w-4 h-4" />
+              Save All Admission Settings
+            </button>
           </div>
 
-          <div className="space-y-3 pt-2 border-t border-outline-variant/20">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">
-              Dynamic Custom Form Fields
-            </h3>
-            <div className="space-y-2">
-              {customFields.map((cf, idx) => (
-                <div
-                  key={cf.id}
-                  className="flex items-center justify-between gap-3 p-3 rounded-xl bg-surface-container-low border border-outline-variant/20 text-xs"
+          {/* PANEL A: ADMISSION FORM FIELD CONTROL MATRIX */}
+          {designSection === 'fields' && (
+            <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-5 sm:p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-outline-variant/20 pb-3.5">
+                <div>
+                  <h2 className="text-base font-bold text-on-surface">
+                    New Admission Form Field Control (Independent from Master SIS)
+                  </h2>
+                  <p className="text-xs text-on-surface-variant mt-0.5">
+                    Control which SIS student fields are <strong>Required</strong>,{' '}
+                    <strong>Optional</strong>, or <strong>Hidden</strong> specifically on the New Admission application form without altering enrolled Student Management rules.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSyncAdmissionFieldsFromSis}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface-container hover:bg-surface-container-high border border-outline-variant/30 text-xs font-bold text-on-surface cursor-pointer shrink-0"
                 >
-                  <span className="font-semibold text-on-surface">{cf.label}</span>
-                  <div className="flex items-center gap-3">
-                    <label className="inline-flex items-center gap-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={cf.required}
-                        onChange={(e) => {
-                          const next = [...customFields];
-                          next[idx] = { ...next[idx], required: e.target.checked };
-                          setCustomFields(next);
-                        }}
-                      />
-                      <span>Required</span>
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Sync Defaults from SIS
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                {ADMISSION_CONTROLLABLE_SCHEMA_FIELDS.map((field) => {
+                  const locked = ADMISSION_LOCKED_REQUIRED_KEYS.has(field.key);
+                  const sisReq = sisMasterSchema.fields[field.key] || field.defaultRequirement;
+                  const currentReq: StudentFieldRequirement = locked
+                    ? 'required'
+                    : admissionSchemaConfig.fields[field.key] || sisReq;
+
+                  return (
+                    <div
+                      key={field.key}
+                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-surface-container-low/70 border border-outline-variant/20"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-on-surface flex items-center gap-1.5">
+                          <span className="truncate">{field.label}</span>
+                          {locked && <Lock className="w-3 h-3 text-on-surface-variant shrink-0" />}
+                        </div>
+                        <div className="text-[10px] text-on-surface-variant capitalize mt-0.5">
+                          Section: {field.section} &bull; SIS Master:{' '}
+                          <span className="font-semibold">{sisReq}</span>
+                        </div>
+                      </div>
+
+                      <div className="inline-flex rounded-lg border border-outline-variant/30 bg-white p-0.5 shrink-0">
+                        {(['required', 'optional', 'hidden'] as const).map((reqOption) => {
+                          const active = currentReq === reqOption;
+                          return (
+                            <button
+                              key={reqOption}
+                              type="button"
+                              disabled={locked}
+                              onClick={() =>
+                                setAdmissionSchemaConfig((prev) => ({
+                                  ...prev,
+                                  fields: {
+                                    ...prev.fields,
+                                    [field.key]: reqOption,
+                                  },
+                                }))
+                              }
+                              className={`px-2 py-1 rounded-md text-[10px] font-bold capitalize transition-colors ${
+                                locked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                              } ${
+                                active
+                                  ? reqOption === 'required'
+                                    ? 'bg-primary-container text-on-primary'
+                                    : reqOption === 'hidden'
+                                    ? 'bg-slate-800 text-white'
+                                    : 'bg-secondary text-on-secondary'
+                                  : 'text-on-surface-variant hover:text-on-surface'
+                              }`}
+                            >
+                              {reqOption === 'required'
+                                ? 'Req'
+                                : reqOption === 'optional'
+                                ? 'Opt'
+                                : 'Hide'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* SIS Custom Fields Override (if defined in Student Settings) */}
+              {(admissionSchemaConfig.customFields || []).length > 0 && (
+                <div className="space-y-2.5 pt-3 border-t border-outline-variant/20 text-xs">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+                    Inherited SIS Custom Fields Visibility
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {(admissionSchemaConfig.customFields || []).map((cf, idx) => {
+                      const req = cf.requirement || (cf.required ? 'required' : 'optional');
+                      return (
+                        <div
+                          key={cf.id}
+                          className="flex items-center justify-between gap-3 p-3 rounded-xl bg-surface-container-low border border-outline-variant/20"
+                        >
+                          <span className="font-semibold text-on-surface truncate">{cf.label}</span>
+                          <div className="inline-flex rounded-lg border border-outline-variant/30 bg-white p-0.5 shrink-0">
+                            {(['required', 'optional', 'hidden'] as const).map((opt) => (
+                              <button
+                                key={opt}
+                                type="button"
+                                onClick={() => {
+                                  const nextCustom = (admissionSchemaConfig.customFields || []).map(
+                                    (item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            requirement: opt,
+                                            required: opt === 'required',
+                                          }
+                                        : item
+                                  );
+                                  setAdmissionSchemaConfig((prev) => ({
+                                    ...prev,
+                                    customFields: nextCustom,
+                                  }));
+                                }}
+                                className={`px-2 py-1 rounded-md text-[10px] font-bold capitalize cursor-pointer ${
+                                  req === opt
+                                    ? 'bg-primary-container text-on-primary'
+                                    : 'text-on-surface-variant'
+                                }`}
+                              >
+                                {opt === 'required' ? 'Req' : opt === 'optional' ? 'Opt' : 'Hide'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Admission-Specific Dynamic Questions */}
+              <div className="space-y-3 pt-3 border-t border-outline-variant/20">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+                  Extra Admission-Specific Questions
+                </h3>
+                <div className="space-y-2">
+                  {customFields.map((cf, idx) => (
+                    <div
+                      key={cf.id}
+                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-surface-container-low border border-outline-variant/20 text-xs"
+                    >
+                      <span className="font-semibold text-on-surface">{cf.label}</span>
+                      <div className="flex items-center gap-3">
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cf.required}
+                            onChange={(e) => {
+                              const next = [...customFields];
+                              next[idx] = { ...next[idx], required: e.target.checked };
+                              setCustomFields(next);
+                            }}
+                          />
+                          <span>Required</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setCustomFields(customFields.filter((x) => x.id !== cf.id))}
+                          className="text-error font-semibold cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="New admission-only question (e.g. Guardian Monthly Income or Bus Stop)"
+                    value={newFieldLabel}
+                    onChange={(e) => setNewFieldLabel(e.target.value)}
+                    className="flex-1 px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!newFieldLabel.trim()) return;
+                      setCustomFields([
+                        ...customFields,
+                        { id: `cf-${Date.now()}`, label: newFieldLabel.trim(), required: false },
+                      ]);
+                      setNewFieldLabel('');
+                    }}
+                    className="px-4 py-2 rounded-xl bg-secondary text-on-secondary text-xs font-bold cursor-pointer"
+                  >
+                    Add Field
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* PANEL B: FORM COPY, POST-SUBMIT INSTRUCTIONS & MULTI-ROLE SIGNATORIES */}
+          {designSection === 'instructions' && (
+            <div className="space-y-5">
+              {/* Public Form Copy & Post-Submission Confirmation Screen Instructions */}
+              <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-5 sm:p-6 space-y-4 text-xs">
+                <h2 className="text-base font-bold text-on-surface border-b border-outline-variant/20 pb-3">
+                  Public Form Header &amp; Post-Submission Guidance
+                </h2>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Application Form Heading
                     </label>
+                    <input
+                      type="text"
+                      value={formHeading}
+                      onChange={(e) => setFormHeading(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Post-Submit Confirmation Headline
+                    </label>
+                    <input
+                      type="text"
+                      value={postSubmitInstructions.headline}
+                      onChange={(e) =>
+                        setPostSubmitInstructions((prev) => ({ ...prev, headline: e.target.value }))
+                      }
+                      className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-sm"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Pre-Submit Instructions (Shown above Application Form)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={formInstructions}
+                      onChange={(e) => setFormInstructions(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Cash Counter Payment Instructions (Post-Submit &amp; A4 Slip)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={postSubmitInstructions.cashCounterSteps}
+                      onChange={(e) =>
+                        setPostSubmitInstructions((prev) => ({
+                          ...prev,
+                          cashCounterSteps: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      MFS TrxID Verification Instructions (bKash / Nagad / Rocket)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={postSubmitInstructions.mfsVerificationSteps}
+                      onChange={(e) =>
+                        setPostSubmitInstructions((prev) => ({
+                          ...prev,
+                          mfsVerificationSteps: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Admit Card Download Instructions (Post-Submit Screen)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={postSubmitInstructions.admitDownloadNote}
+                      onChange={(e) =>
+                        setPostSubmitInstructions((prev) => ({
+                          ...prev,
+                          admitDownloadNote: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Admissions Helpdesk / Contact Note
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={postSubmitInstructions.helplineText || ''}
+                      onChange={(e) =>
+                        setPostSubmitInstructions((prev) => ({
+                          ...prev,
+                          helplineText: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Multi-Role Document Signatories */}
+              <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-5 sm:p-6 space-y-4 text-xs">
+                <div>
+                  <h2 className="text-base font-bold text-on-surface">
+                    Official Document Signatories (Application Slip, Admit Card &amp; Payment Receipt)
+                  </h2>
+                  <p className="text-xs text-on-surface-variant mt-0.5">
+                    Select Principal, Headmaster, Convener, Coordinator, or a custom designation per printed document.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  {(
+                    [
+                      {
+                        key: 'applicationForm',
+                        title: 'Application & Re-admission Slip',
+                        subtitle: 'Appears on A4 Application / Re-admission Form footer',
+                      },
+                      {
+                        key: 'admitCard',
+                        title: 'Admission Test Admit Card',
+                        subtitle: 'Appears on candidate Examination Entry Pass',
+                      },
+                      {
+                        key: 'paymentReceipt',
+                        title: 'Dual-Copy Payment Receipt',
+                        subtitle: 'Appears on Student & Institute Copy Money Receipt',
+                      },
+                    ] as const
+                  ).map(({ key, title, subtitle }) => {
+                    const slot: AdmissionDocumentSignatory = signatories[key];
+                    const updateSlot = (patch: Partial<AdmissionDocumentSignatory>) =>
+                      setSignatories((prev) => ({
+                        ...prev,
+                        [key]: { ...prev[key], ...patch },
+                      }));
+
+                    return (
+                      <div
+                        key={key}
+                        className="p-4 rounded-2xl bg-surface-container-low/70 border border-outline-variant/25 space-y-3"
+                      >
+                        <div className="border-b border-outline-variant/20 pb-2">
+                          <div className="font-bold text-sm text-on-surface">{title}</div>
+                          <div className="text-[10px] text-on-surface-variant">{subtitle}</div>
+                        </div>
+
+                        <div>
+                          <label className="block font-semibold text-on-surface-variant mb-1">
+                            Designation Preset
+                          </label>
+                          <select
+                            value={slot.designationPreset}
+                            onChange={(e) =>
+                              updateSlot({
+                                designationPreset: e.target.value as SignatoryDesignationPreset,
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-xl bg-white border border-outline-variant/30 font-semibold"
+                          >
+                            {SIGNATORY_DESIGNATION_PRESETS.map((preset) => (
+                              <option key={preset} value={preset}>
+                                {preset}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {slot.designationPreset === 'Custom' && (
+                          <div>
+                            <label className="block font-semibold text-on-surface-variant mb-1">
+                              Custom Designation Title
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="e.g. Secretary, Academic Council"
+                              value={slot.customDesignation || ''}
+                              onChange={(e) => updateSlot({ customDesignation: e.target.value })}
+                              className="w-full px-3 py-2 rounded-xl bg-white border border-outline-variant/30"
+                            />
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block font-semibold text-on-surface-variant mb-1">
+                            Signatory Person Name (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Prof. Md. Shahidul Islam"
+                            value={slot.personName || ''}
+                            onChange={(e) => updateSlot({ personName: e.target.value })}
+                            className="w-full px-3 py-2 rounded-xl bg-white border border-outline-variant/30"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-semibold text-on-surface-variant mb-1">
+                            Digital Signature Image URL (Optional)
+                          </label>
+                          <input
+                            type="url"
+                            placeholder="https://..."
+                            value={slot.signatureImageUrl || ''}
+                            onChange={(e) => updateSlot({ signatureImageUrl: e.target.value })}
+                            className="w-full px-3 py-2 rounded-xl bg-white border border-outline-variant/30 font-mono text-[11px]"
+                          />
+                        </div>
+
+                        <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(slot.showSchoolSeal)}
+                            onChange={(e) => updateSlot({ showSchoolSeal: e.target.checked })}
+                            className="w-4 h-4 accent-primary-container"
+                          />
+                          <span className="font-semibold text-on-surface">
+                            Show Official Institute Seal Box
+                          </span>
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* PANEL C: ADMIT CARD DESIGNER + LIVE PREVIEW */}
+          {designSection === 'admit' && (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+              {/* Left Controls */}
+              <div className="xl:col-span-5 rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-5 space-y-4 text-xs">
+                <div className="flex items-center justify-between border-b border-outline-variant/20 pb-3">
+                  <div className="flex items-center gap-2 font-bold text-sm text-on-surface">
+                    <Palette className="w-4 h-4 text-primary-container" />
+                    Admit Card Layout &amp; Fields
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sample = examCandidates[0] ||
+                        admissions.find((a) => a.applicationType !== 're-admission') || {
+                          id: 'preview-sample',
+                          applicantName: 'Sadia Afrin',
+                          applicantInitials: 'SA',
+                          banglaName: 'সাদিয়া আফরিন',
+                          applicationCode: 'APP-2027-0104',
+                          applicationType: 'new',
+                          targetAcademicYear: annTargetYear || activeAcademicYear,
+                          grade: examFilterGrade === 'ALL' ? 'Class 6' : examFilterGrade,
+                          shift: 'Morning',
+                          group: 'General',
+                          fatherName: 'Md. Rafiqul Islam',
+                          motherName: 'Nasrin Akter',
+                          dateOfBirth: '2014-05-12',
+                          phone: '01711223344',
+                          appliedTime: 'Today',
+                          score: 'Pending',
+                          status: 'Approved',
+                          testRollNumber: 'ADM-27-1001',
+                          examRoom: 'Hall 101',
+                          seatNumber: '012',
+                          admitCardIssued: true,
+                          paymentSummary: {
+                            feeAmount: 300,
+                            paidAmount: 300,
+                            paymentChannel: 'Cash',
+                            paymentStatus: 'Paid',
+                          },
+                        };
+                      setPreviewAdmitApp(sample);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-bold cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    Test Print
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Paper Print Layout
+                    </label>
+                    <select
+                      value={admitCardTemplate.paperLayout}
+                      onChange={(e) =>
+                        setAdmitCardTemplate((prev) => ({
+                          ...prev,
+                          paperLayout: e.target.value as AdmitCardTemplateConfig['paperLayout'],
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
+                    >
+                      <option value="single-a4">Single Full A4 Card</option>
+                      <option value="two-up-a4">2-up Half A4 (Batch Cut)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Border Frame Style
+                    </label>
+                    <select
+                      value={admitCardTemplate.borderStyle}
+                      onChange={(e) =>
+                        setAdmitCardTemplate((prev) => ({
+                          ...prev,
+                          borderStyle: e.target.value as AdmitCardTemplateConfig['borderStyle'],
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
+                    >
+                      <option value="double">Classic Double Border</option>
+                      <option value="classic">Solid Executive Frame</option>
+                      <option value="minimal">Clean Minimal Line</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Card Title Banner
+                    </label>
+                    <input
+                      type="text"
+                      value={admitCardTemplate.title}
+                      onChange={(e) =>
+                        setAdmitCardTemplate((prev) => ({ ...prev, title: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Subtitle (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={admitCardTemplate.subtitle || ''}
+                      onChange={(e) =>
+                        setAdmitCardTemplate((prev) => ({ ...prev, subtitle: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30"
+                    />
+                  </div>
+                </div>
+
+                {/* Color Theme Swatches */}
+                <div>
+                  <label className="block font-semibold text-on-surface-variant mb-1.5">
+                    Header &amp; Frame Accent Theme
+                  </label>
+                  <div className="grid grid-cols-4 gap-2">
+                    {(
+                      [
+                        { id: 'slate', label: 'Slate', dot: 'bg-slate-900' },
+                        { id: 'navy', label: 'Navy', dot: 'bg-[#003b66]' },
+                        { id: 'emerald', label: 'Emerald', dot: 'bg-[#004930]' },
+                        { id: 'maroon', label: 'Maroon', dot: 'bg-[#781f00]' },
+                      ] as const
+                    ).map((theme) => (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        onClick={() =>
+                          setAdmitCardTemplate((prev) => ({ ...prev, accentColor: theme.id }))
+                        }
+                        className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl border font-bold cursor-pointer ${
+                          admitCardTemplate.accentColor === theme.id
+                            ? 'border-primary-container bg-primary-container/10 text-on-surface'
+                            : 'border-outline-variant/25 bg-surface-container-low text-on-surface-variant'
+                        }`}
+                      >
+                        <span className={`w-3 h-3 rounded-full ${theme.dot}`} />
+                        <span>{theme.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Field & Visual Toggles */}
+                <div className="space-y-2 pt-2 border-t border-outline-variant/20">
+                  <div className="font-bold text-[11px] uppercase tracking-wider text-on-surface-variant">
+                    Visible Card Elements
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        ['showCrest', 'Institute Crest'],
+                        ['showWatermark', 'Crest Watermark'],
+                        ['showPhoto', 'Candidate Photo'],
+                        ['showQrVerification', 'QR Verify Code'],
+                        ['showBanglaName', 'Bangla Name'],
+                        ['showParents', 'Father & Mother'],
+                        ['showDob', 'Date of Birth'],
+                        ['showPhone', 'Contact Mobile'],
+                        ['showShiftGroup', 'Shift & Group'],
+                        ['showRoomSeat', 'Room & Seat No.'],
+                      ] as const
+                    ).map(([toggleKey, label]) => (
+                      <label
+                        key={toggleKey}
+                        className="flex items-center justify-between p-2 rounded-lg bg-surface-container-low border border-outline-variant/20 cursor-pointer"
+                      >
+                        <span className="font-semibold text-on-surface">{label}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(admitCardTemplate[toggleKey])}
+                          onChange={(e) =>
+                            setAdmitCardTemplate((prev) => ({
+                              ...prev,
+                              [toggleKey]: e.target.checked,
+                            }))
+                          }
+                          className="w-4 h-4 accent-primary-container"
+                        />
+                      </label>
+                    ))}
+                  </div>
+
+                  {admitCardTemplate.showWatermark && (
+                    <div className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/20">
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-semibold text-on-surface-variant">
+                          Watermark Opacity
+                        </span>
+                        <span className="font-mono font-bold tabular-nums">
+                          {admitCardTemplate.watermarkOpacity}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={2}
+                        max={18}
+                        step={1}
+                        value={admitCardTemplate.watermarkOpacity}
+                        onChange={(e) =>
+                          setAdmitCardTemplate((prev) => ({
+                            ...prev,
+                            watermarkOpacity: Number(e.target.value) || 6,
+                          }))
+                        }
+                        className="w-full accent-primary-container"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Editable Candidate Instructions */}
+                <div className="space-y-2 pt-2 border-t border-outline-variant/20">
+                  <div className="font-bold text-[11px] uppercase tracking-wider text-on-surface-variant">
+                    Examination Hall Instructions
+                  </div>
+                  <div className="space-y-1.5">
+                    {admitCardTemplate.instructions.map((line, i) => (
+                      <div key={i} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={line}
+                          onChange={(e) => {
+                            const next = admitCardTemplate.instructions.map((l, idx) =>
+                              idx === i ? e.target.value : l
+                            );
+                            setAdmitCardTemplate((prev) => ({ ...prev, instructions: next }));
+                          }}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAdmitCardTemplate((prev) => ({
+                              ...prev,
+                              instructions: prev.instructions.filter((_, idx) => idx !== i),
+                            }))
+                          }
+                          className="p-1.5 text-error hover:bg-error-container/20 rounded-lg cursor-pointer"
+                          title="Remove instruction"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="Add instruction line..."
+                      value={newAdmitInstruction}
+                      onChange={(e) => setNewAdmitInstruction(e.target.value)}
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-[11px]"
+                    />
                     <button
                       type="button"
-                      onClick={() => setCustomFields(customFields.filter((x) => x.id !== cf.id))}
-                      className="text-error font-semibold cursor-pointer"
+                      onClick={() => {
+                        if (!newAdmitInstruction.trim()) return;
+                        setAdmitCardTemplate((prev) => ({
+                          ...prev,
+                          instructions: [...prev.instructions, newAdmitInstruction.trim()],
+                        }));
+                        setNewAdmitInstruction('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-secondary text-on-secondary text-[11px] font-bold cursor-pointer"
                     >
-                      Remove
+                      Add
                     </button>
                   </div>
                 </div>
-              ))}
-            </div>
+              </div>
 
-            <div className="flex gap-2">
-              <input
-                type="text"
-                placeholder="New custom field label (e.g. Birth Certificate Number)"
-                value={newFieldLabel}
-                onChange={(e) => setNewFieldLabel(e.target.value)}
-                className="flex-1 px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  if (!newFieldLabel.trim()) return;
-                  setCustomFields([
-                    ...customFields,
-                    { id: `cf-${Date.now()}`, label: newFieldLabel.trim(), required: false },
-                  ]);
-                  setNewFieldLabel('');
-                }}
-                className="px-4 py-2 rounded-xl bg-secondary text-on-secondary text-xs font-bold cursor-pointer"
-              >
-                Add Field
-              </button>
+              {/* Right Live Interactive A4 Sheet Preview */}
+              <div className="xl:col-span-7 rounded-2xl bg-surface-container-low border border-outline-variant/25 p-4 sm:p-5 space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-on-surface">
+                    Live Admit Card Preview ({admitCardTemplate.paperLayout === 'two-up-a4' ? '2-up Compact A4' : 'Single Full A4'})
+                  </span>
+                  <span className="text-[11px] text-on-surface-variant">
+                    Signatory synced from Instructions &amp; Signatories tab
+                  </span>
+                </div>
+                <div className="bg-slate-200/70 rounded-xl p-3 sm:p-4 overflow-x-auto">
+                  <AdmitCardSheet
+                    application={
+                      examCandidates[0] ||
+                      admissions.find((a) => a.applicationType !== 're-admission') || {
+                        id: 'preview-sample',
+                        applicantName: 'Sadia Afrin',
+                        applicantInitials: 'SA',
+                        banglaName: 'সাদিয়া আফরিন',
+                        applicationCode: 'APP-2027-0104',
+                        applicationType: 'new',
+                        targetAcademicYear: annTargetYear || activeAcademicYear,
+                        grade: examFilterGrade === 'ALL' ? 'Class 6' : examFilterGrade,
+                        shift: 'Morning',
+                        group: 'General',
+                        fatherName: 'Md. Rafiqul Islam',
+                        motherName: 'Nasrin Akter',
+                        dateOfBirth: '2014-05-12',
+                        phone: '01711223344',
+                        appliedTime: 'Today',
+                        score: 'Pending',
+                        status: 'Approved',
+                        testRollNumber: 'ADM-27-1001',
+                        examRoom: 'Hall 101',
+                        seatNumber: '012',
+                        admitCardIssued: true,
+                      }
+                    }
+                    cmsConfig={cmsConfig}
+                    classObj={selectedExamClassObj}
+                    admissionFormConfig={{
+                      ...admissionFormConfig,
+                      admitCardTemplate,
+                      signatories,
+                    }}
+                    templateOverride={admitCardTemplate}
+                  />
+                </div>
+              </div>
             </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              className="px-6 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold shadow-sm cursor-pointer"
-            >
-              Save Admission Form Design
-            </button>
-          </div>
+          )}
         </form>
       )}
 
@@ -2987,6 +3926,7 @@ function AdmissionsTabInner() {
       {receiptModal && (
         <DualCopyPaymentReceiptModal
           cmsConfig={cmsConfig}
+          admissionFormConfig={admissionFormConfig}
           invoice={receiptModal.invoice}
           application={receiptModal.application}
           onClose={() => setReceiptModal(null)}
@@ -3008,14 +3948,44 @@ function AdmissionsTabInner() {
         <AdmissionAdmitCardModal
           application={admitCardApp}
           cmsConfig={cmsConfig}
-          classObj={
-            academicClasses.find(
-              (c) =>
-                c.name === admitCardApp.grade &&
-                (!admitCardApp.targetAcademicYear || c.activeCycle === admitCardApp.targetAcademicYear)
-            ) || academicClasses.find((c) => c.name === admitCardApp.grade)
-          }
+          admissionFormConfig={admissionFormConfig}
+          classObj={resolveClassForAdmissionSession(
+            academicClasses,
+            admitCardApp.grade,
+            admitCardApp.targetAcademicYear,
+            instituteRules
+          )}
           onClose={() => setAdmitCardApp(null)}
+        />
+      )}
+
+      {/* LIVE DESIGNER TEST-PRINT ADMIT CARD PREVIEW MODAL */}
+      {previewAdmitApp && (
+        <AdmissionAdmitCardModal
+          application={previewAdmitApp}
+          cmsConfig={cmsConfig}
+          admissionFormConfig={{
+            ...admissionFormConfig,
+            admitCardTemplate,
+            signatories,
+          }}
+          classObj={selectedExamClassObj}
+          allowUnpaidPreview={true}
+          onClose={() => setPreviewAdmitApp(null)}
+        />
+      )}
+
+      {/* BULK ADMIT CARD BATCH PRINT MODAL */}
+      {bulkAdmitApps && bulkAdmitApps.length > 0 && (
+        <BulkAdmitCardPrintModal
+          applications={bulkAdmitApps}
+          cmsConfig={cmsConfig}
+          academicClasses={academicClasses}
+          admissionFormConfig={admissionFormConfig}
+          title={`Batch Admit Cards — ${examFilterGrade === 'ALL' ? 'All Classes' : examFilterGrade}${
+            examFilterYear !== 'ALL' ? ` (${examFilterYear})` : ''
+          }`}
+          onClose={() => setBulkAdmitApps(null)}
         />
       )}
     </div>

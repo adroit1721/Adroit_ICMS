@@ -57,6 +57,72 @@ export function getNextInvoiceNoFromList(
   return `INV-${year}-${String(maxNum + 1 + offset).padStart(3, '0')}`;
 }
 
+interface CounterDoc {
+  _id: string;
+  seq: number;
+}
+
+async function ensureAppCodeCounterSeeded(db: Db): Promise<void> {
+  const metaCol = db.collection<CounterDoc>(COLLECTIONS.SYNC_META);
+  const existing = await metaCol.findOne({ _id: 'app_code_seq' });
+  if (existing && typeof existing.seq === 'number') return;
+
+  const existingApps = await db
+    .collection<AdmissionApplication>(COLLECTIONS.ADMISSIONS)
+    .find({}, { projection: { applicationCode: 1 } })
+    .toArray();
+  let maxSeq = 8900;
+  for (const app of existingApps) {
+    const match = String(app.applicationCode || '').match(/APP-(\d+)/i);
+    if (match) {
+      const parsed = parseInt(match[1], 10);
+      if (!Number.isNaN(parsed) && parsed > maxSeq) {
+        maxSeq = parsed;
+      }
+    }
+  }
+  await metaCol.updateOne(
+    { _id: 'app_code_seq' },
+    { $setOnInsert: { seq: maxSeq } },
+    { upsert: true }
+  );
+}
+
+export async function generateNextApplicationCode(db: Db): Promise<string> {
+  await ensureAppCodeCounterSeeded(db);
+  const metaCol = db.collection<CounterDoc>(COLLECTIONS.SYNC_META);
+  const appsCol = db.collection<AdmissionApplication>(COLLECTIONS.ADMISSIONS);
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const res = await metaCol.findOneAndUpdate(
+      { _id: 'app_code_seq' },
+      { $inc: { seq: 1 } },
+      { upsert: true, returnDocument: 'after' }
+    );
+    const nextSeq = typeof res?.seq === 'number' ? res.seq : 8901 + attempt;
+    const candidate = `APP-${nextSeq}`;
+    const dup = await appsCol.findOne({ applicationCode: candidate }, { projection: { id: 1 } });
+    if (!dup) {
+      return candidate;
+    }
+  }
+  return `APP-${Date.now().toString().slice(-6)}`;
+}
+
+export async function generateBatchApplicationCodes(db: Db, count: number): Promise<string[]> {
+  if (count <= 0) return [];
+  await ensureAppCodeCounterSeeded(db);
+  const metaCol = db.collection<CounterDoc>(COLLECTIONS.SYNC_META);
+  const res = await metaCol.findOneAndUpdate(
+    { _id: 'app_code_seq' },
+    { $inc: { seq: count } },
+    { upsert: true, returnDocument: 'after' }
+  );
+  const endSeq = typeof res?.seq === 'number' ? res.seq : 8900 + count;
+  const startSeq = endSeq - count + 1;
+  return Array.from({ length: count }, (_, idx) => `APP-${startSeq + idx}`);
+}
+
 export function normalizeDobToIso(rawDob: unknown): string {
   if (typeof rawDob !== 'string') return '';
   const trimmed = rawDob.trim();

@@ -39,6 +39,7 @@ import {
   autoFormatDDMMYYYYInput,
   formatISOToDDMMYYYY,
   formatStructuredAddress,
+  getEffectiveAdmissionSchema,
   getEffectiveStudentSchema,
   getFieldRequirement,
   isValidBdBirthReg,
@@ -48,9 +49,11 @@ import {
   parseDDMMYYYYToISO,
 } from '@/lib/student-schema';
 import {
+  getAvailableAdmissionSessions,
   getEffectiveSectionsForClassGroup,
   isSingleBatchCohort,
   isStudentGenderEligibleForSubject,
+  resolveClassForAdmissionSession,
   resolveDefaultBatchCycle,
   sortSubjectsByOrder,
   subjectAppliesToGroup,
@@ -223,17 +226,48 @@ export default function StudentSchemaAdmissionForm({
   onSuccess,
   onCancel,
 }: StudentSchemaAdmissionFormProps) {
-  const schema = getEffectiveStudentSchema(instituteRules);
-  const isReq = (key: StudentCoreFieldKey) => getFieldRequirement(schema, key) === 'required';
-  const isHidden = (key: StudentCoreFieldKey) => getFieldRequirement(schema, key) === 'hidden';
+  const isNewAdmission = mode === 'new';
+  const schema = isNewAdmission
+    ? getEffectiveAdmissionSchema(admissionFormConfig, instituteRules)
+    : getEffectiveStudentSchema(instituteRules);
+  const isReq = (key: StudentCoreFieldKey) =>
+    getFieldRequirement(schema, key, { isAdmissionForm: isNewAdmission }) === 'required';
+  const isHidden = (key: StudentCoreFieldKey) =>
+    getFieldRequirement(schema, key, { isAdmissionForm: isNewAdmission }) === 'hidden';
+
+  const availableSessions = useMemo(
+    () =>
+      getAvailableAdmissionSessions(
+        instituteRules,
+        admissionFormConfig?.intakeAnnouncement,
+        academicClasses.map((c) => c.intakeYear || c.activeCycle || '')
+      ),
+    [instituteRules, admissionFormConfig?.intakeAnnouncement, academicClasses]
+  );
 
   const selectableClasses = useMemo(() => {
-    if (actor === 'public' && mode === 'new') {
-      const openList = academicClasses.filter((c) => c.openForNewAdmission !== false);
-      return openList.length > 0 ? openList : academicClasses;
+    const deduped: AcademicClass[] = [];
+    const seen = new Set<string>();
+    const list =
+      actor === 'public' && mode === 'new'
+        ? academicClasses.filter((c) => c.openForNewAdmission !== false)
+        : academicClasses;
+    const pool = list.length > 0 ? list : academicClasses;
+    for (const c of pool) {
+      const k = c.name.trim().toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        deduped.push(c);
+      }
     }
-    return academicClasses;
+    return deduped;
   }, [academicClasses, actor, mode]);
+
+  const defaultAcademicYear =
+    reAdmissionContext?.targetAcademicYear ||
+    (mode === 'new' && admissionFormConfig?.intakeAnnouncement?.targetAcademicYear) ||
+    availableSessions[0]?.year ||
+    resolveDefaultBatchCycle(selectableClasses[0]?.name || 'Class 6', instituteRules);
 
   const initialClassName =
     reAdmissionContext?.targetClassName ||
@@ -241,7 +275,8 @@ export default function StudentSchemaAdmissionForm({
     selectableClasses[0]?.name ||
     'Class 6';
   const initialClassObj =
-    academicClasses.find((c) => c.name === initialClassName) || selectableClasses[0];
+    resolveClassForAdmissionSession(academicClasses, initialClassName, defaultAcademicYear, instituteRules) ||
+    selectableClasses[0];
   const initialHasGroups = classSupportsGroups(initialClassObj);
   const initialGroupOptions: AcademicGroup[] = initialHasGroups
     ? initialClassObj?.groups?.length
@@ -280,10 +315,7 @@ export default function StudentSchemaAdmissionForm({
   const [shift, setShift] = useState<ShiftType>(
     reAdmissionContext?.targetShift || prefillStudent?.shift || 'Morning'
   );
-  const [targetAcademicYear, setTargetAcademicYear] = useState(
-    reAdmissionContext?.targetAcademicYear ||
-      resolveDefaultBatchCycle(initialClassName, instituteRules, initialClassObj)
-  );
+  const [targetAcademicYear, setTargetAcademicYear] = useState(defaultAcademicYear);
   const [assignedRoll, setAssignedRoll] = useState<number>(
     reAdmissionContext?.targetRollNumber || prefillStudent?.rollNumber || 1
   );
@@ -341,8 +373,10 @@ export default function StudentSchemaAdmissionForm({
   );
   const [customAnswers, setCustomAnswers] = useState<Record<string, string>>({});
 
-  // Fee & MFS payment controls
-  const selectedClassObj = academicClasses.find((c) => c.name === grade);
+  // Fee & MFS payment controls resolved strictly by (className, targetAcademicYear)
+  const selectedClassObj =
+    resolveClassForAdmissionSession(academicClasses, grade, targetAcademicYear, instituteRules) ||
+    academicClasses.find((c) => c.name === grade);
   const intake = computeClientClassIntake(selectedClassObj, mode, instituteRules);
 
   const enabledMfsChannels = useMemo(() => {
@@ -413,9 +447,10 @@ export default function StudentSchemaAdmissionForm({
     )
   );
 
-  const handleClassChange = (nextClassName: string) => {
-    setGrade(nextClassName);
-    const nextClsObj = academicClasses.find((c) => c.name === nextClassName);
+  const syncClassPlacement = (nextClassName: string, nextYear: string) => {
+    const nextClsObj =
+      resolveClassForAdmissionSession(academicClasses, nextClassName, nextYear, instituteRules) ||
+      academicClasses.find((c) => c.name === nextClassName);
     const nextHasGrp = classSupportsGroups(nextClsObj);
     const nextGrps: AcademicGroup[] = nextHasGrp
       ? nextClsObj?.groups?.length
@@ -429,10 +464,22 @@ export default function StudentSchemaAdmissionForm({
     if (nextClsObj?.shifts?.length && !nextClsObj.shifts.includes(shift)) {
       setShift(nextClsObj.shifts[0]);
     }
-    setTargetAcademicYear(
-      reAdmissionContext?.targetAcademicYear ||
-        resolveDefaultBatchCycle(nextClassName, instituteRules, nextClsObj)
-    );
+    const nextIntake = computeClientClassIntake(nextClsObj, mode, instituteRules);
+    if (nextIntake.feeAmount <= 0) {
+      setPaymentChannel('Waived');
+    } else if (paymentChannel === 'Waived') {
+      setPaymentChannel(enabledMfsChannels[0]?.id || 'Cash');
+    }
+  };
+
+  const handleClassChange = (nextClassName: string) => {
+    setGrade(nextClassName);
+    syncClassPlacement(nextClassName, targetAcademicYear);
+  };
+
+  const handleSessionChange = (nextYear: string) => {
+    setTargetAcademicYear(nextYear);
+    syncClassPlacement(grade, nextYear);
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -525,6 +572,68 @@ export default function StudentSchemaAdmissionForm({
       return;
     }
 
+    if (isReq('avatarUrl') && !avatarUrl) {
+      setErrorMsg('Passport Size Applicant Photo is required.');
+      return;
+    }
+
+    if (isReq('banglaName') && !banglaName.trim()) {
+      setErrorMsg('Student Name (Bangla) is required.');
+      return;
+    }
+
+    if (isReq('birthRegOrNid') && !birthRegOrNid.trim()) {
+      setErrorMsg('17-digit Birth Registration Number is required.');
+      return;
+    }
+
+    if (isReq('bloodGroup') && !bloodGroup) {
+      setErrorMsg('Blood Group is required.');
+      return;
+    }
+
+    if (isReq('fatherName') && !fatherName.trim()) {
+      setErrorMsg('Father Name (English) is required.');
+      return;
+    }
+    if (isReq('fatherBanglaName') && !fatherBanglaName.trim()) {
+      setErrorMsg('Father Name (Bangla) is required.');
+      return;
+    }
+    if (isReq('fatherPhone') && !fatherPhone.trim()) {
+      setErrorMsg('Father Mobile is required.');
+      return;
+    }
+    if (isReq('fatherNid') && !fatherNid.trim()) {
+      setErrorMsg('Father NID is required.');
+      return;
+    }
+    if (isReq('fatherProfession') && !fatherOccupation.trim()) {
+      setErrorMsg('Father Profession is required.');
+      return;
+    }
+
+    if (isReq('motherName') && !motherName.trim()) {
+      setErrorMsg('Mother Name (English) is required.');
+      return;
+    }
+    if (isReq('motherBanglaName') && !motherBanglaName.trim()) {
+      setErrorMsg('Mother Name (Bangla) is required.');
+      return;
+    }
+    if (isReq('motherPhone') && !motherPhone.trim()) {
+      setErrorMsg('Mother Mobile is required.');
+      return;
+    }
+    if (isReq('motherNid') && !motherNid.trim()) {
+      setErrorMsg('Mother NID is required.');
+      return;
+    }
+    if (isReq('motherProfession') && !motherOccupation.trim()) {
+      setErrorMsg('Mother Profession is required.');
+      return;
+    }
+
     const presentFormatted = formatStructuredAddress(presentDetail);
     const permanentFormatted = sameAsPresent
       ? presentFormatted
@@ -533,6 +642,18 @@ export default function StudentSchemaAdmissionForm({
     if (isReq('presentAddress') && !presentFormatted) {
       setErrorMsg('Please complete Present Address details.');
       return;
+    }
+    if (isReq('permanentAddress') && !sameAsPresent && !permanentFormatted) {
+      setErrorMsg('Please complete Permanent Address details.');
+      return;
+    }
+
+    for (const cf of schema.customFields || []) {
+      const cfReq = cf.requirement || (cf.required ? 'required' : 'optional');
+      if (cfReq === 'required' && !(customFields[cf.label] || customFields[cf.id] || '').trim()) {
+        setErrorMsg(`Please complete required field: ${cf.label}`);
+        return;
+      }
     }
 
     for (const f of admissionFormConfig.customFields) {
@@ -638,6 +759,40 @@ export default function StudentSchemaAdmissionForm({
         invoice: json.invoice || null,
         student: json.student || null,
       });
+
+      if (mode === 'new' && !prefillStudent) {
+        setFullName('');
+        setBanglaName('');
+        setDobInput('');
+        setBirthRegOrNid('');
+        setBloodGroup('');
+        setPhone('');
+        setAvatarUrl('');
+        setAvatarPublicId('');
+        setFatherName('');
+        setFatherBanglaName('');
+        setFatherNid('');
+        setFatherPhone('');
+        setFatherOccupation('');
+        setMotherName('');
+        setMotherBanglaName('');
+        setMotherNid('');
+        setMotherPhone('');
+        setMotherOccupation('');
+        setHasLocalGuardian(false);
+        setGuardianName('');
+        setGuardianRelation('');
+        setGuardianPhone('');
+        setPresentDetail({ ...EMPTY_STRUCTURED_ADDRESS });
+        setPermanentDetail({ ...EMPTY_STRUCTURED_ADDRESS });
+        setSameAsPresent(false);
+        setPreviousInstitute('');
+        setPreviousGpa('');
+        setCustomFields({});
+        setCustomAnswers({});
+        setTrxId('');
+        setSenderPhone('');
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Network error submitting admission form.');
     } finally {
@@ -775,14 +930,32 @@ export default function StudentSchemaAdmissionForm({
           </div>
 
           <div>
-            <label className="block font-semibold text-on-surface mb-1">Academic Year / Session</label>
-            <input
-              type="text"
-              value={targetAcademicYear}
-              readOnly={mode === 're-admission' && actor === 'public'}
-              onChange={(e) => setTargetAcademicYear(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold tabular-nums"
-            />
+            <label className="block font-semibold text-on-surface mb-1">Academic Year / Session *</label>
+            {mode === 're-admission' && actor === 'public' ? (
+              <div className="px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono font-bold text-sm tabular-nums text-on-surface">
+                {targetAcademicYear}
+              </div>
+            ) : (
+              <select
+                value={targetAcademicYear}
+                onChange={(e) => handleSessionChange(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold tabular-nums"
+              >
+                {!availableSessions.some((s) => s.year === targetAcademicYear) && targetAcademicYear && (
+                  <option value={targetAcademicYear}>{targetAcademicYear}</option>
+                )}
+                {availableSessions.map((sess) => (
+                  <option key={sess.year} value={sess.year}>
+                    {sess.year}
+                    {sess.status === 'upcoming'
+                      ? ' (Upcoming Intake)'
+                      : sess.isCurrent
+                      ? ' (Current Session)'
+                      : ''}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div>
@@ -1469,30 +1642,40 @@ export default function StudentSchemaAdmissionForm({
 
       {/* CUSTOM FORM FIELDS */}
       {((admissionFormConfig.customFields?.length || 0) > 0 ||
-        (schema.customFields?.filter((c) => c.requirement !== 'hidden').length || 0) > 0) && (
+        (schema.customFields?.filter((c) => {
+          const req = c.requirement || (c.required ? 'required' : 'optional');
+          return req !== 'hidden';
+        }).length || 0) > 0) && (
         <div className="p-4 sm:p-5 rounded-2xl bg-white border border-outline-variant/25 space-y-3">
           <h3 className="text-sm font-bold text-on-surface border-b border-outline-variant/20 pb-2">
             5. Additional Institutional Questions
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {schema.customFields
-              ?.filter((c) => c.requirement !== 'hidden')
-              .map((cf) => (
-                <div key={cf.id}>
-                  <label className="block font-semibold text-on-surface mb-1">
-                    {cf.label} {cf.requirement === 'required' || cf.required ? '*' : ''}
-                  </label>
-                  <input
-                    type={cf.type === 'number' ? 'number' : 'text'}
-                    required={cf.requirement === 'required' || cf.required}
-                    value={customFields[cf.label] || ''}
-                    onChange={(e) =>
-                      setCustomFields((prev) => ({ ...prev, [cf.label]: e.target.value }))
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm"
-                  />
-                </div>
-              ))}
+              ?.filter((c) => {
+                const req = c.requirement || (c.required ? 'required' : 'optional');
+                return req !== 'hidden';
+              })
+              .map((cf) => {
+                const cfReq = cf.requirement || (cf.required ? 'required' : 'optional');
+                const isCfReq = cfReq === 'required' || (cfReq !== 'optional' && cf.required);
+                return (
+                  <div key={cf.id}>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      {cf.label} {isCfReq ? '*' : '(Optional)'}
+                    </label>
+                    <input
+                      type={cf.type === 'number' ? 'number' : 'text'}
+                      required={isCfReq}
+                      value={customFields[cf.label] || ''}
+                      onChange={(e) =>
+                        setCustomFields((prev) => ({ ...prev, [cf.label]: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm"
+                    />
+                  </div>
+                );
+              })}
             {admissionFormConfig.customFields.map((field) => (
               <div key={field.id}>
                 <label className="block font-semibold text-on-surface mb-1">

@@ -5,14 +5,16 @@ import { Printer, Scissors, X, CheckCircle2, Clock, FileText } from 'lucide-reac
 import {
   AdmissionApplication,
   AdmissionFeeItem,
+  AdmissionFormConfig,
   CMSConfig,
   StudentInvoice,
 } from '@/lib/types';
-import { formatDateDDMMYYYY } from '@/lib/academic-helpers';
+import { formatDateDDMMYYYY, resolveAdmissionSignatory } from '@/lib/academic-helpers';
 import { generateQrDataUrl } from '@/lib/qr';
 
 interface DualCopyPaymentReceiptModalProps {
   cmsConfig: CMSConfig;
+  admissionFormConfig?: AdmissionFormConfig;
   invoice?: StudentInvoice | null;
   application?: AdmissionApplication | null;
   onClose: () => void;
@@ -38,6 +40,8 @@ interface ReceiptHalfProps {
   paidAmount: number;
   qrDataUrl: string;
   smsNotifiedAt?: string;
+  signatoryName?: string;
+  signatoryDesignation: string;
 }
 
 function ReceiptHalf({
@@ -59,6 +63,8 @@ function ReceiptHalf({
   paidAmount,
   qrDataUrl,
   smsNotifiedAt,
+  signatoryName,
+  signatoryDesignation,
 }: ReceiptHalfProps) {
   const dueAmount = Math.max(0, totalPayable - paidAmount);
   const isPaid = statusLabel === 'PAID';
@@ -233,8 +239,9 @@ function ReceiptHalf({
             <span className="font-semibold">Student / Guardian</span>
           </div>
           <div className="text-center">
-            <div className="w-28 border-b border-slate-700 mb-0.5" />
-            <span className="font-semibold">Authorized Cashier</span>
+            <div className="w-32 border-b border-slate-700 mb-0.5" />
+            {signatoryName && <span className="font-bold text-slate-900 block">{signatoryName}</span>}
+            <span className="font-semibold">{signatoryDesignation}</span>
           </div>
         </div>
       </div>
@@ -244,12 +251,14 @@ function ReceiptHalf({
 
 export default function DualCopyPaymentReceiptModal({
   cmsConfig,
+  admissionFormConfig,
   invoice,
   application,
   onClose,
   onViewSlip,
 }: DualCopyPaymentReceiptModalProps) {
   const [qrUrl, setQrUrl] = useState('');
+  const signatory = resolveAdmissionSignatory(admissionFormConfig, 'paymentReceipt', cmsConfig);
 
   const receiptNo =
     invoice?.invoiceNo ||
@@ -341,6 +350,8 @@ export default function DualCopyPaymentReceiptModal({
     paidAmount,
     qrDataUrl: qrUrl,
     smsNotifiedAt,
+    signatoryName: signatory.name,
+    signatoryDesignation: signatory.designation,
   };
 
   return (

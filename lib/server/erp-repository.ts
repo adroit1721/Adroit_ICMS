@@ -249,6 +249,28 @@ export async function ensureSettingsDoc(db: Db): Promise<SettingsDocument> {
       admissionFormConfig: {
         ...DEFAULT_ADMISSION_FORM_CONFIG,
         ...(existing.admissionFormConfig || {}),
+        postSubmitInstructions: {
+          ...DEFAULT_ADMISSION_FORM_CONFIG.postSubmitInstructions!,
+          ...(existing.admissionFormConfig?.postSubmitInstructions || {}),
+        },
+        admitCardTemplate: {
+          ...DEFAULT_ADMISSION_FORM_CONFIG.admitCardTemplate!,
+          ...(existing.admissionFormConfig?.admitCardTemplate || {}),
+        },
+        signatories: {
+          applicationForm: {
+            ...DEFAULT_ADMISSION_FORM_CONFIG.signatories!.applicationForm,
+            ...(existing.admissionFormConfig?.signatories?.applicationForm || {}),
+          },
+          admitCard: {
+            ...DEFAULT_ADMISSION_FORM_CONFIG.signatories!.admitCard,
+            ...(existing.admissionFormConfig?.signatories?.admitCard || {}),
+          },
+          paymentReceipt: {
+            ...DEFAULT_ADMISSION_FORM_CONFIG.signatories!.paymentReceipt,
+            ...(existing.admissionFormConfig?.signatories?.paymentReceipt || {}),
+          },
+        },
       },
       mfsConfig: { ...DEFAULT_MFS_CONFIG, ...(existing.mfsConfig || {}) },
       smsConfig: { ...DEFAULT_SMS_CONFIG, ...(existing.smsConfig || {}) },

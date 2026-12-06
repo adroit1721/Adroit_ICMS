@@ -319,12 +319,76 @@ export function getEffectiveStudentSchema(
   };
 }
 
+export const ADMISSION_SIS_ONLY_FIELD_KEYS: ReadonlySet<StudentCoreFieldKey> = new Set([
+  'rollNumber',
+  'registrationNumber',
+  'systemId',
+  'password',
+]);
+
+export const ADMISSION_LOCKED_REQUIRED_KEYS: ReadonlySet<StudentCoreFieldKey> = new Set([
+  'className',
+  'fullName',
+]);
+
+export const ADMISSION_CONTROLLABLE_SCHEMA_FIELDS: StudentSchemaFieldMeta[] =
+  STUDENT_SCHEMA_FIELDS.filter((f) => !ADMISSION_SIS_ONLY_FIELD_KEYS.has(f.key));
+
+export const DEFAULT_ADMISSION_SCHEMA_CONFIG: StudentSchemaConfig = {
+  fields: ADMISSION_CONTROLLABLE_SCHEMA_FIELDS.reduce((acc, f) => {
+    acc[f.key] = ADMISSION_LOCKED_REQUIRED_KEYS.has(f.key)
+      ? 'required'
+      : f.defaultRequirement;
+    return acc;
+  }, {} as Record<string, StudentFieldRequirement>),
+  customFields: [],
+};
+
+export function getEffectiveAdmissionSchema(
+  admissionConfig?: { admissionSchemaConfig?: StudentSchemaConfig } | null,
+  rules?: Partial<InstituteRules>
+): StudentSchemaConfig {
+  const sisBase = getEffectiveStudentSchema(rules);
+  const admSaved = admissionConfig?.admissionSchemaConfig;
+  const mergedFields: Record<string, StudentFieldRequirement> = { ...sisBase.fields };
+
+  if (admSaved?.fields) {
+    for (const [k, v] of Object.entries(admSaved.fields)) {
+      if (v === 'required' || v === 'optional' || v === 'hidden') {
+        mergedFields[k] = v;
+      }
+    }
+  }
+
+  // Only className and fullName are strictly locked required on admission forms
+  for (const key of ADMISSION_LOCKED_REQUIRED_KEYS) {
+    mergedFields[key] = 'required';
+  }
+  // Internal SIS credentials/roll are never required on an applicant's admission form
+  for (const key of ADMISSION_SIS_ONLY_FIELD_KEYS) {
+    mergedFields[key] = 'optional';
+  }
+
+  return {
+    fields: mergedFields,
+    customFields: Array.isArray(admSaved?.customFields)
+      ? admSaved.customFields
+      : sisBase.customFields || [],
+  };
+}
+
 export function getFieldRequirement(
   schema: StudentSchemaConfig,
-  key: StudentCoreFieldKey
+  key: StudentCoreFieldKey,
+  options?: { isAdmissionForm?: boolean }
 ): StudentFieldRequirement {
+  if (options?.isAdmissionForm) {
+    if (ADMISSION_LOCKED_REQUIRED_KEYS.has(key)) return 'required';
+  } else {
+    const meta = STUDENT_SCHEMA_FIELDS.find((f) => f.key === key);
+    if (meta?.lockedRequired) return 'required';
+  }
   const meta = STUDENT_SCHEMA_FIELDS.find((f) => f.key === key);
-  if (meta?.lockedRequired) return 'required';
   const candidates = FIELD_CONFIG_ALIASES[key] || [key];
   for (const candidate of candidates) {
     const val = schema.fields[candidate];

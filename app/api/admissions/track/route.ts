@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { COLLECTIONS, getDb } from '@/lib/server/mongodb';
 import { stripMongoDoc } from '@/lib/server/erp-repository';
-import { assertTrustedOrigin, sanitizeMongoInput } from '@/lib/server/security';
+import {
+  assertTrustedOrigin,
+  computeAdmissionVerifyToken,
+  sanitizeMongoInput,
+  verifyAdmissionVerifyToken,
+} from '@/lib/server/security';
 import { normalizeDobToIso } from '@/lib/server/admission-billing-service';
+import { normalizeCycleKey } from '@/lib/academic-helpers';
 import { normalizeBdMobileInput } from '@/lib/student-schema';
 import { AdmissionApplication, StudentInvoice } from '@/lib/types';
 
@@ -17,6 +23,9 @@ export async function POST(req: NextRequest) {
       applicationCode?: string;
       phone?: string;
       dateOfBirth?: string;
+      targetAcademicYear?: string;
+      grade?: string;
+      verifyToken?: string;
       lookupMode?: 'track' | 'admit-card';
     };
 
@@ -24,6 +33,9 @@ export async function POST(req: NextRequest) {
     const lookupMode = body.lookupMode === 'admit-card' ? 'admit-card' : 'track';
     const phoneInput = body.phone ? normalizeBdMobileInput(String(body.phone)) : '';
     const dobInput = normalizeDobToIso(body.dateOfBirth);
+    const targetYearFilter = String(body.targetAcademicYear || '').trim();
+    const gradeFilter = String(body.grade || '').trim();
+    const verifyTokenInput = String(body.verifyToken || '').trim();
 
     if (!applicationCode) {
       return NextResponse.json(
@@ -32,9 +44,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (lookupMode === 'track' && !phoneInput && !dobInput) {
+    if (lookupMode === 'track' && !phoneInput && !dobInput && !verifyTokenInput) {
       return NextResponse.json(
-        { error: 'Application Code and Guardian Phone OR Date of Birth are required.' },
+        { error: 'Application ID and Guardian Mobile OR Date of Birth are required.' },
         { status: 400 }
       );
     }
@@ -55,17 +67,44 @@ export async function POST(req: NextRequest) {
       rawApp as unknown as Record<string, unknown>
     ) as unknown as AdmissionApplication;
 
+    if (targetYearFilter && targetYearFilter !== 'ALL' && app.targetAcademicYear) {
+      if (normalizeCycleKey(app.targetAcademicYear) !== normalizeCycleKey(targetYearFilter)) {
+        return NextResponse.json(
+          {
+            error: `Application "${applicationCode}" belongs to session ${app.targetAcademicYear}, not ${targetYearFilter}.`,
+          },
+          { status: 404 }
+        );
+      }
+    }
+    if (gradeFilter && gradeFilter !== 'ALL' && app.grade) {
+      if (app.grade.trim().toLowerCase() !== gradeFilter.toLowerCase()) {
+        return NextResponse.json(
+          {
+            error: `Application "${applicationCode}" is registered for ${app.grade}, not ${gradeFilter}.`,
+          },
+          { status: 404 }
+        );
+      }
+    }
+
     const appPhones = [app.phone, app.fatherPhone, app.motherPhone, app.guardianPhone]
       .filter(Boolean)
       .map((x) => normalizeBdMobileInput(String(x)));
     const appDob = normalizeDobToIso(app.dateOfBirth);
 
-    if (lookupMode === 'track') {
+    const qrTokenOk = Boolean(
+      verifyTokenInput &&
+        (verifyAdmissionVerifyToken(app.id, app.applicationCode, verifyTokenInput) ||
+          (app.qrToken && app.qrToken.toLowerCase() === verifyTokenInput.toLowerCase()))
+    );
+
+    if (lookupMode === 'track' && !qrTokenOk) {
       const phoneOk = Boolean(phoneInput && appPhones.includes(phoneInput));
       const dobOk = Boolean(dobInput && appDob && appDob === dobInput);
       if (!phoneOk && !dobOk) {
         return NextResponse.json(
-          { error: 'Verification failed. Phone number or Date of Birth does not match.' },
+          { error: 'Verification failed. Mobile number or Date of Birth does not match.' },
           { status: 403 }
         );
       }
@@ -153,6 +192,7 @@ export async function POST(req: NextRequest) {
       paymentBlockedReason,
       application: {
         ...app,
+        qrToken: app.qrToken || computeAdmissionVerifyToken(app.id, app.applicationCode),
         paymentSummary: app.paymentSummary
           ? { ...app.paymentSummary, paymentStatus: effectivePaymentStatus }
           : undefined,
