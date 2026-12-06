@@ -1590,17 +1590,25 @@ export default function StudentSchemaAdmissionForm({
                   }`}
                 >
                   <div className="font-bold text-xs">
-                    {actor === 'admin' ? 'Cash at Counter' : 'Pay at Office'}
+                    {actor === 'admin' ? 'Cash at Counter' : 'Pay Cash at Office'}
                   </div>
                   <div
                     className={`text-[10px] mt-0.5 ${
                       paymentChannel === 'Cash' ? 'text-on-primary/90' : 'text-on-surface-variant'
                     }`}
                   >
-                    Generates Unpaid Slip
+                    Generates Counter Cash Slip
                   </div>
                 </button>
               </div>
+              {actor === 'public' && paymentChannel === 'Cash' && (
+                <p className="text-[11px] text-on-surface-variant bg-white px-3 py-2 rounded-lg border border-outline-variant/25">
+                  Print your generated A4 Form &amp; Cash Payment Slip and pay at the school office counter.{' '}
+                  {mode === 'new'
+                    ? 'If your class has an admission test, your Admit Card will unlock automatically using your Application ID once the counter receives your payment.'
+                    : 'Bring the printed Re-admission Form & Cash Slip to the school office counter to complete your promotion.'}
+                </p>
+              )}
             </div>
 
             {(paymentChannel === 'bKash' ||

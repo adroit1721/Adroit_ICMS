@@ -2,12 +2,13 @@
 
 import React, { useRef } from 'react';
 import { AdmissionApplication, CMSConfig, AcademicClass } from '@/lib/types';
-import { Printer, X, Calendar, MapPin, Clock, Award, ShieldCheck, AlertCircle } from 'lucide-react';
+import { Printer, X, Calendar, MapPin, Clock, Award, ShieldCheck, AlertCircle, Lock } from 'lucide-react';
 
 interface AdmissionAdmitCardModalProps {
   application: AdmissionApplication;
   cmsConfig: CMSConfig;
   classObj?: AcademicClass;
+  allowUnpaidPreview?: boolean;
   onClose: () => void;
 }
 
@@ -15,11 +16,22 @@ export default function AdmissionAdmitCardModal({
   application,
   cmsConfig,
   classObj,
+  allowUnpaidPreview = false,
   onClose,
 }: AdmissionAdmitCardModalProps) {
   const printRef = useRef<HTMLDivElement>(null);
 
+  const feeAmount = application.paymentSummary?.feeAmount ?? 0;
+  const payStatus = application.paymentSummary?.paymentStatus;
+  const isPaymentCleared =
+    allowUnpaidPreview ||
+    feeAmount <= 0 ||
+    payStatus === 'Paid' ||
+    payStatus === 'Not Required' ||
+    application.paymentSummary?.paymentChannel === 'Waived';
+
   const handlePrint = () => {
+    if (!isPaymentCleared) return;
     window.print();
   };
 
@@ -68,16 +80,18 @@ export default function AdmissionAdmitCardModal({
             <h2 className="text-sm font-bold text-on-surface">Admission Test Admit Card</h2>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-semibold hover:opacity-95 shadow-sm transition-opacity"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Print Admit Card</span>
-            </button>
+            {isPaymentCleared && (
+              <button
+                onClick={handlePrint}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary text-on-primary text-xs font-semibold hover:opacity-95 shadow-sm transition-opacity cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print Admit Card</span>
+              </button>
+            )}
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg text-on-surface-variant hover:bg-surface-container transition-colors"
+              className="p-1.5 rounded-lg text-on-surface-variant hover:bg-surface-container transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -86,6 +100,22 @@ export default function AdmissionAdmitCardModal({
 
         {/* Scrollable Printable Document Area */}
         <div className="p-4 sm:p-6 overflow-y-auto bg-surface-container-lowest">
+          {!isPaymentCleared ? (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-6 text-center space-y-3 text-xs text-amber-950">
+              <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6" />
+              </div>
+              <h3 className="text-base font-bold">Admit Card Locked — Fee Payment Required</h3>
+              <p className="max-w-md mx-auto leading-relaxed">
+                Application <strong className="font-mono">{application.applicationCode}</strong> has an unpaid fee of{' '}
+                <strong className="font-mono tabular-nums">৳{feeAmount.toLocaleString()}</strong> (Status:{' '}
+                <strong>{payStatus || 'Pending Verification'}</strong>).
+              </p>
+              <p className="text-[11px] text-amber-900/90 max-w-md mx-auto">
+                Please submit your Application Payment Slip at the school office cash counter or await MFS verification. Once cash is received by the office, your Admit Card and Test Roll unlock automatically.
+              </p>
+            </div>
+          ) : (
           <div
             id="admit-card-printable"
             ref={printRef}
@@ -267,28 +297,35 @@ export default function AdmissionAdmitCardModal({
               </div>
             </div>
           </div>
+          )}
         </div>
 
         {/* Modal Footer */}
         <div className="p-4 border-t border-outline-variant/20 bg-surface-container flex items-center justify-between no-print">
           <span className="text-xs text-on-surface-variant flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            <span>Admit Card is verified with official Institute Seal.</span>
+            <span>
+              {isPaymentCleared
+                ? 'Admit Card is verified with official Institute Seal.'
+                : 'Complete fee payment at office counter or via MFS to unlock Admit Card.'}
+            </span>
           </span>
           <div className="flex items-center gap-2">
             <button
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-outline-variant/30 text-xs font-semibold hover:bg-surface-container-high transition-colors"
+              className="px-4 py-2 rounded-xl border border-outline-variant/30 text-xs font-semibold hover:bg-surface-container-high transition-colors cursor-pointer"
             >
               Close
             </button>
-            <button
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-semibold hover:opacity-95 shadow-sm transition-opacity"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Print Admit Card</span>
-            </button>
+            {isPaymentCleared && (
+              <button
+                onClick={handlePrint}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-semibold hover:opacity-95 shadow-sm transition-opacity cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print Admit Card</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -31,6 +31,7 @@ import StudentExportModal from './StudentExportModal';
 import StudentFormView from './StudentFormView';
 import StudentAdmissionFormPrintModal from './StudentAdmissionFormPrintModal';
 import StudentPromoteModal from './StudentPromoteModal';
+import GroupAllocationModal from './GroupAllocationModal';
 import { BulkImportCellError, BulkImportCredential } from '@/app/api/students/bulk-import/route';
 import {
   AlertCircle,
@@ -40,6 +41,7 @@ import {
   Eye,
   FileBadge,
   Filter,
+  Layers,
   Loader2,
   Pencil,
   Printer,
@@ -103,6 +105,7 @@ function StudentsTabInner() {
     markStudentsTransferredAsync,
     restoreTransferredStudentsAsync,
     graduateStudents,
+    bulkAssignStudentGroups,
     approveStudentUpdate,
     rejectStudentUpdate,
     refreshFromServer,
@@ -139,6 +142,7 @@ function StudentsTabInner() {
   const requestSeqRef = useRef(0);
 
   const [showPromoteModal, setShowPromoteModal] = useState(false);
+  const [showGroupAllocationModal, setShowGroupAllocationModal] = useState(false);
   const [showGraduateModal, setShowGraduateModal] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [printAdmissionStudent, setPrintAdmissionStudent] = useState<Student | null>(null);
@@ -954,6 +958,17 @@ function StudentsTabInner() {
             <span className="material-symbols-outlined text-[18px]">person_add</span>
             Enroll Student
           </button>
+          {registerView === 'active' && (
+            <button
+              type="button"
+              onClick={() => setShowGroupAllocationModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-surface-container-high hover:bg-surface-container text-on-surface border border-outline-variant/30 font-bold text-xs cursor-pointer transition-colors"
+              title="Review student 1st/2nd group preferences and assign Science / Business Studies / Humanities"
+            >
+              <Layers className="w-3.5 h-3.5 text-primary-container" />
+              Group Allocation Desk
+            </button>
+          )}
           {selectedIds.length > 0 && registerView === 'active' && (
             <>
               <button
@@ -2170,6 +2185,28 @@ function StudentsTabInner() {
             );
           }}
           onClose={() => setShowPromoteModal(false)}
+        />
+      )}
+
+      {/* Class 9 Group Allocation & Merit Review Desk Modal */}
+      {showGroupAllocationModal && (
+        <GroupAllocationModal
+          students={Array.from(
+            new Map([...students, ...queriedStudents].map((s) => [s.id, s])).values()
+          )}
+          academicClasses={effectiveClasses}
+          exams={exams}
+          subjects={subjects}
+          markEntries={markEntries}
+          instituteRules={instituteRules}
+          defaultClassName={filterClass || undefined}
+          onSave={bulkAssignStudentGroups}
+          onSaved={(count) => {
+            setShowGroupAllocationModal(false);
+            setQueryNonce((n) => n + 1);
+            showToast(`Updated academic group & merit rolls for ${count} student(s).`);
+          }}
+          onClose={() => setShowGroupAllocationModal(false)}
         />
       )}
 

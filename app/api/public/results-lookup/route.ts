@@ -236,12 +236,46 @@ export async function POST(req: NextRequest) {
     }
 
     // 4. Legacy fallback: compile from mark entries if exam was published before snapshot persistence
+    let historicalClass = studentDoc.className;
+    let historicalGroup = studentDoc.group;
+    let historicalSection = studentDoc.sectionName;
+    let historicalRoll = studentDoc.rollNumber;
+
+    const examTargets = examDoc.targetClasses || [];
+    if (examTargets.length > 0 && !examTargets.includes(studentDoc.className)) {
+      const matchingHistory = (studentDoc.promotionHistory || []).find((h) =>
+        examTargets.includes(h.fromClass)
+      );
+      if (matchingHistory) {
+        historicalClass = matchingHistory.fromClass;
+        historicalGroup = matchingHistory.fromGroup || historicalGroup;
+        historicalSection = matchingHistory.fromSection || historicalSection;
+        historicalRoll = matchingHistory.fromRoll || historicalRoll;
+      } else if (
+        studentDoc.reAdmissionState?.sourceClassName &&
+        examTargets.includes(studentDoc.reAdmissionState.sourceClassName)
+      ) {
+        historicalClass = studentDoc.reAdmissionState.sourceClassName;
+        historicalGroup = studentDoc.reAdmissionState.sourceGroup || historicalGroup;
+        historicalSection = studentDoc.reAdmissionState.sourceSectionName || historicalSection;
+        historicalRoll = studentDoc.reAdmissionState.sourceRollNumber || historicalRoll;
+      }
+    }
+
+    const effectiveStudentForExam: StoredStudent = {
+      ...studentDoc,
+      className: historicalClass,
+      group: historicalGroup,
+      sectionName: historicalSection,
+      rollNumber: historicalRoll,
+    };
+
     const [settings, subjects, classStudents, marks] = await Promise.all([
       ensureSettingsDoc(db),
       db.collection<Subject>(COLLECTIONS.SUBJECTS).find({}).toArray(),
       db
         .collection<StoredStudent>(COLLECTIONS.STUDENTS)
-        .find({ status: 'Active', className: studentDoc.className })
+        .find({ status: 'Active', className: historicalClass })
         .toArray(),
       db
         .collection<MarkEntry>(COLLECTIONS.MARK_ENTRIES)
@@ -258,8 +292,8 @@ export async function POST(req: NextRequest) {
     const combinePairedPapers = settings.instituteRules.combinePairedPapersInResult ?? true;
 
     const peerPool = classStudents.some((s) => s.id === studentDoc!.id)
-      ? classStudents
-      : [...classStudents, studentDoc];
+      ? classStudents.map((s) => (s.id === studentDoc!.id ? effectiveStudentForExam : s))
+      : [...classStudents, effectiveStudentForExam];
     const compiledPool = peerPool.map((stu) =>
       compileStudentExamRecord(stu, examDoc, cleanSubjects, cleanMarks, {
         combinePairedPapers,
@@ -269,7 +303,7 @@ export async function POST(req: NextRequest) {
 
     const compiled =
       rankedPool.find((r) => r.studentId === studentDoc!.id) ||
-      compileStudentExamRecord(studentDoc, examDoc, cleanSubjects, cleanMarks, {
+      compileStudentExamRecord(effectiveStudentForExam, examDoc, cleanSubjects, cleanMarks, {
         combinePairedPapers,
       });
 

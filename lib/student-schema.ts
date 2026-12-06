@@ -668,10 +668,10 @@ export function buildPromotionPreview(params: {
     let resolvedGroup: AcademicGroup = stu.group;
     if (!targetHasGroups) {
       resolvedGroup = 'General';
-    } else if (targetGroupOverride !== 'KEEP' && targetGroupOverride !== 'General') {
+    } else if (targetGroupOverride !== 'KEEP') {
       resolvedGroup = targetGroupOverride;
-    } else if (stu.group === 'General' || !validTargetGroups.includes(stu.group)) {
-      resolvedGroup = validTargetGroups[0] || 'Science';
+    } else if (stu.group !== 'General' && !validTargetGroups.includes(stu.group)) {
+      resolvedGroup = 'General';
     }
 
     const secOptions = getEffectiveSectionsForClassGroup(targetClsObj, resolvedGroup);
@@ -684,8 +684,7 @@ export function buildPromotionPreview(params: {
       student: stu,
       targetSection: resolvedSection,
       targetGroup: resolvedGroup,
-      requiresGroupSelection:
-        targetHasGroups && (stu.group === 'General' || !validTargetGroups.includes(stu.group)),
+      requiresGroupSelection: false,
       hasExamRecord: hasMarksInExam,
       gpa: compiled?.finalGPA,
       totalMarks: compiled?.totalMarksObtained,

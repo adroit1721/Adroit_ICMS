@@ -3,9 +3,17 @@
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Download, Printer, Receipt } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Download,
+  FileText,
+  Layers,
+  Printer,
+  Receipt,
+} from 'lucide-react';
 import { useERPStore } from '@/lib/store';
-import { ExamResultRecord, Student, StudentInvoice } from '@/lib/types';
+import { AcademicGroup, ExamResultRecord, Student, StudentInvoice } from '@/lib/types';
 import {
   compileStudentExamRecord,
   computeClassAndSectionMeritRanks,
@@ -28,8 +36,15 @@ type PaymentGateway = 'bKash' | 'Nagad' | 'Rocket' | 'Bank';
 
 export default function StudentPortalPage() {
   const router = useRouter();
-  const { state, isHydrated, authSession, submitStudentUpdateRequest, recordFeePayment, logout } =
-    useERPStore();
+  const {
+    state,
+    isHydrated,
+    authSession,
+    submitStudentUpdateRequest,
+    submitStudentGroupPreference,
+    recordFeePayment,
+    logout,
+  } = useERPStore();
   const { students, exams, subjects, invoices, cmsConfig, events, classRoutines, instituteRules } =
     state;
 
@@ -89,27 +104,81 @@ export default function StudentPortalPage() {
     text: string;
   } | null>(null);
 
+  // Class 8 -> 9 Group Preference state
+  const [groupFirstDraft, setGroupFirstDraft] = useState<'Science' | 'Business Studies' | 'Humanities' | null>(null);
+  const [groupSecondDraft, setGroupSecondDraft] = useState<'Science' | 'Business Studies' | 'Humanities' | ''>('');
+  const [groupNoteDraft, setGroupNoteDraft] = useState<string | null>(null);
+  const [groupSaving, setGroupSaving] = useState(false);
+  const [groupFeedback, setGroupFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   const publishedExams = exams.filter((e) => e.status === 'Published');
   const availableExams = publishedExams;
   const currentExam =
     availableExams.find((e) => e.id === selectedExamId) || availableExams[0] || null;
   const compiledResult: ExamResultRecord | null = (() => {
     if (!student || !currentExam) return null;
+
+    // 1. Zero-load immutable published result snapshot (indexed by studentId)
+    const publishedSnap = state.publishedResults?.find(
+      (r) =>
+        r.examId === currentExam.id &&
+        (r.studentId === student.id || r.systemId === student.systemId)
+    );
+    if (publishedSnap) return publishedSnap;
+
+    // 2. Embedded exam tabulation snapshot
     const savedRecords = currentExam.savedTabulation?.records;
     if (savedRecords && savedRecords.length > 0) {
-      return (
-        savedRecords.find(
-          (r) => r.studentId === student.id || r.systemId === student.systemId
-        ) || null
+      const matchedSaved = savedRecords.find(
+        (r) => r.studentId === student.id || r.systemId === student.systemId
       );
+      if (matchedSaved) return matchedSaved;
     }
+
+    // 3. Dynamic mark compilation preserving historical class context after promotion
+    const examTargets = currentExam.targetClasses || [];
+    let historicalClass = student.className;
+    let historicalGroup: AcademicGroup = student.group;
+    let historicalSection = student.sectionName;
+    let historicalRoll = student.rollNumber;
+
+    if (examTargets.length > 0 && !examTargets.includes(student.className)) {
+      const hist = (student.promotionHistory || []).find((h) =>
+        examTargets.includes(h.fromClass)
+      );
+      if (hist) {
+        historicalClass = hist.fromClass;
+        historicalGroup = hist.fromGroup || historicalGroup;
+        historicalSection = hist.fromSection || historicalSection;
+        historicalRoll = hist.fromRoll || historicalRoll;
+      } else if (
+        student.reAdmissionState?.sourceClassName &&
+        examTargets.includes(student.reAdmissionState.sourceClassName)
+      ) {
+        historicalClass = student.reAdmissionState.sourceClassName;
+        historicalGroup = student.reAdmissionState.sourceGroup || historicalGroup;
+        historicalSection = student.reAdmissionState.sourceSectionName || historicalSection;
+        historicalRoll = student.reAdmissionState.sourceRollNumber || historicalRoll;
+      }
+    }
+
+    const effectiveStudent: Student = {
+      ...student,
+      className: historicalClass,
+      group: historicalGroup,
+      sectionName: historicalSection,
+      rollNumber: historicalRoll,
+    };
 
     const combinePairedPapers = instituteRules?.combinePairedPapersInResult ?? true;
     const classPeers = state.students.filter(
-      (s) => s.status === 'Active' && s.className === student.className
+      (s) => s.status === 'Active' && s.className === historicalClass
     );
     if (classPeers.length > 0) {
-      const compiledPeers = classPeers.map((peer) =>
+      const pool = classPeers.some((s) => s.id === student.id)
+        ? classPeers.map((s) => (s.id === student.id ? effectiveStudent : s))
+        : [...classPeers, effectiveStudent];
+      const compiledPeers = pool.map((peer) =>
         compileStudentExamRecord(peer, currentExam, subjects, state.markEntries, {
           combinePairedPapers,
         })
@@ -118,7 +187,7 @@ export default function StudentPortalPage() {
       const matched = rankedPeers.find((r) => r.studentId === student.id);
       if (matched) return matched;
     }
-    return compileStudentExamRecord(student, currentExam, subjects, state.markEntries, {
+    return compileStudentExamRecord(effectiveStudent, currentExam, subjects, state.markEntries, {
       combinePairedPapers,
     });
   })();
@@ -383,6 +452,206 @@ export default function StudentPortalPage() {
           </button>
         </div>
       </header>
+
+      {/* Pending Re-Admission Action Banner */}
+      {student.reAdmissionState &&
+        (student.reAdmissionState.status === 'Pending Re-admission' ||
+          student.reAdmissionState.status === 'Submitted') && (
+          <div className="max-w-7xl mx-auto w-full px-4 sm:px-8 pt-5 no-print">
+            <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs text-emerald-950">
+              <div className="space-y-1">
+                <div className="font-bold text-sm flex flex-wrap items-center gap-2">
+                  <span>
+                    {student.reAdmissionState.status === 'Pending Re-admission'
+                      ? 'Promotion Approved — Re-Admission Form & Counter Cash Slip Ready'
+                      : 'Re-Admission Submitted — Pay Fees & Submit Printed Form at School Counter'}
+                  </span>
+                </div>
+                <p className="text-emerald-900/90 flex flex-wrap items-center gap-1.5">
+                  <span>{student.reAdmissionState.sourceClassName}</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  <strong>
+                    {student.reAdmissionState.targetClassName} ({student.reAdmissionState.targetAcademicYear}) &bull; New Roll #{student.reAdmissionState.targetRollNumber}
+                  </strong>
+                  <span>&bull; Permanent Student ID: <strong className="font-mono">{student.systemId}</strong></span>
+                </p>
+              </div>
+              <Link
+                href="/admissions?mode=re-admission"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold shrink-0"
+              >
+                <FileText className="w-4 h-4" />
+                <span>Generate &amp; Print Re-admission Slip</span>
+              </Link>
+            </div>
+          </div>
+        )}
+
+      {/* Class 8 -> Class 9 Group Choice Card */}
+      {(/(^|\s)8(\s|$)|eight/i.test(student.className) ||
+        (/9|nine/i.test(student.className) && student.group === 'General') ||
+        /9|nine/i.test(student.reAdmissionState?.targetClassName || '')) && (
+        <div className="max-w-7xl mx-auto w-full px-4 sm:px-8 pt-4 no-print">
+          {(() => {
+            const firstVal =
+              groupFirstDraft ??
+              (student.groupPreference?.firstChoice as
+                | 'Science'
+                | 'Business Studies'
+                | 'Humanities'
+                | undefined) ??
+              'Science';
+            const secondVal =
+              groupSecondDraft ||
+              ((student.groupPreference?.secondChoice as
+                | 'Science'
+                | 'Business Studies'
+                | 'Humanities'
+                | undefined) ??
+                '');
+            const noteVal = groupNoteDraft ?? student.groupPreference?.note ?? '';
+            const branchOptions: Array<'Science' | 'Business Studies' | 'Humanities'> = [
+              'Science',
+              'Business Studies',
+              'Humanities',
+            ];
+
+            return (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setGroupFeedback(null);
+                  setGroupSaving(true);
+                  try {
+                    const res = await submitStudentGroupPreference({
+                      id: student.id,
+                      firstChoice: firstVal,
+                      secondChoice: secondVal && secondVal !== firstVal ? secondVal : undefined,
+                      note: noteVal.trim() || undefined,
+                      targetAcademicYear:
+                        student.reAdmissionState?.targetAcademicYear ||
+                        instituteRules?.activeAcademicYear,
+                    });
+                    if (res.ok) {
+                      setGroupFeedback({
+                        type: 'success',
+                        text: `Saved your Class 9 group choice (1st: ${firstVal}${
+                          secondVal && secondVal !== firstVal ? `, 2nd: ${secondVal}` : ''
+                        }). Admin will finalize group allocation after merit review.`,
+                      });
+                    } else {
+                      setGroupFeedback({
+                        type: 'error',
+                        text: res.error || 'Could not submit group preference.',
+                      });
+                    }
+                  } finally {
+                    setGroupSaving(false);
+                  }
+                }}
+                className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-4 sm:p-5 space-y-3 text-xs shadow-2xs"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-outline-variant/15 pb-2.5">
+                  <div>
+                    <div className="font-bold text-sm text-on-surface flex items-center gap-1.5">
+                      <Layers className="w-4 h-4 text-primary-container" />
+                      Class 9 Academic Group Preference (Science / Business Studies / Humanities)
+                    </div>
+                    <p className="text-[11px] text-on-surface-variant mt-0.5">
+                      Submit your preferred stream for Class 9. Final group placement is confirmed by the school after first-month merit and seat review.
+                    </p>
+                  </div>
+                  {student.groupPreference?.submittedAt && (
+                    <span className="text-[11px] font-semibold text-emerald-800 inline-flex items-center gap-1 shrink-0">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Submitted: {student.groupPreference.firstChoice}
+                      {student.groupPreference.secondChoice
+                        ? ` / ${student.groupPreference.secondChoice}`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      1st Choice Group *
+                    </label>
+                    <select
+                      value={firstVal}
+                      onChange={(e) =>
+                        setGroupFirstDraft(
+                          e.target.value as 'Science' | 'Business Studies' | 'Humanities'
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
+                    >
+                      {branchOptions.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-on-surface mb-1">
+                      2nd Choice (Optional)
+                    </label>
+                    <select
+                      value={secondVal === firstVal ? '' : secondVal}
+                      onChange={(e) =>
+                        setGroupSecondDraft(
+                          e.target.value as 'Science' | 'Business Studies' | 'Humanities' | ''
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
+                    >
+                      <option value="">No 2nd Choice</option>
+                      {branchOptions
+                        .filter((b) => b !== firstVal)
+                        .map((b) => (
+                          <option key={b} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Optional note (e.g. Biology interest)"
+                      value={noteVal}
+                      onChange={(e) => setGroupNoteDraft(e.target.value)}
+                      className="flex-1 px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30"
+                    />
+                    <button
+                      type="submit"
+                      disabled={groupSaving}
+                      className="px-4 py-2 rounded-xl bg-primary-container hover:bg-primary disabled:opacity-50 text-on-primary font-bold cursor-pointer shrink-0"
+                    >
+                      {groupSaving ? 'Saving...' : 'Submit Choice'}
+                    </button>
+                  </div>
+                </div>
+
+                {groupFeedback && (
+                  <div
+                    className={`p-2.5 rounded-xl text-[11px] font-semibold ${
+                      groupFeedback.type === 'success'
+                        ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                        : 'bg-red-50 text-red-900 border border-red-200'
+                    }`}
+                  >
+                    {groupFeedback.text}
+                  </div>
+                )}
+              </form>
+            );
+          })()}
+        </div>
+      )}
 
       {/* Navigation Sub-bar */}
       <div className="max-w-7xl mx-auto w-full px-4 sm:px-8 pt-6 no-print">

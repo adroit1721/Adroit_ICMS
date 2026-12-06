@@ -492,6 +492,15 @@ export interface Student {
   updateRequest?: Partial<Student>;
   updateRequestStatus?: 'Pending' | 'Approved' | 'Rejected';
   updateRequestRejectionReason?: string;
+  groupPreference?: StudentGroupPreference;
+}
+
+export interface StudentGroupPreference {
+  firstChoice: AcademicGroup;
+  secondChoice?: AcademicGroup;
+  note?: string;
+  submittedAt: string;
+  targetAcademicYear?: string;
 }
 
 export interface PromotionAssignment {

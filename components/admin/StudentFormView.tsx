@@ -455,10 +455,13 @@ export default function StudentFormView({
       instituteRules
     ) || uniqueAcademicClasses[0];
   const hasGroups = classSupportsGroups(currentClassObj);
-  const availableGroups: AcademicGroup[] = hasGroups
+  const rawClassGroups: AcademicGroup[] = hasGroups
     ? currentClassObj?.groups?.length
       ? currentClassObj.groups
       : ['Science', 'Humanities', 'Business Studies']
+    : ['General'];
+  const availableGroups: AcademicGroup[] = hasGroups
+    ? Array.from(new Set<AcademicGroup>([...rawClassGroups, 'General']))
     : ['General'];
   const hasSections = classSupportsSections(currentClassObj, formData.group);
   const availableSections = getEffectiveSectionsForClassGroup(currentClassObj, formData.group);
@@ -1200,7 +1203,7 @@ export default function StudentFormView({
                   >
                     {availableGroups.map((g) => (
                       <option key={g} value={g}>
-                        {g}
+                        {g === 'General' ? 'General (Provisional / Pending Group)' : g}
                       </option>
                     ))}
                   </select>
@@ -1333,9 +1336,29 @@ export default function StudentFormView({
             {/* vii*. Student ID */}
             {!isHidden('systemId') && (
               <div>
-                <label className="block font-semibold text-on-surface-variant uppercase mb-1">
-                  vii. Student ID * (Blank = Auto)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-semibold text-on-surface-variant uppercase">
+                    vii. Student ID * (Blank = Auto)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const regenPool = existingStudents.filter(
+                        (s) => !initialStudent || s.id !== initialStudent.id
+                      );
+                      const nextId = getNextStudentSystemIdFromStudents(
+                        regenPool,
+                        prefix,
+                        formData.batchCycle || currentYear
+                      );
+                      setFormData((prev) => ({ ...prev, systemId: nextId }));
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary-container hover:underline cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Regenerate ID
+                  </button>
+                </div>
                 <input
                   type="text"
                   placeholder={`Auto: ${previewAutoId}`}
@@ -1354,7 +1377,7 @@ export default function StudentFormView({
                   <p className="text-[10px] text-error mt-1">{errors.systemId}</p>
                 ) : (
                   <p className="text-[10px] text-on-surface-variant mt-1">
-                    Leave blank for auto ID (<strong className="font-mono text-primary-container">{previewAutoId}</strong>) or enter a custom ID.
+                    Permanent Student ID (stays constant on promotion). Click <strong>Regenerate ID</strong> anytime to assign next unique code (<strong className="font-mono text-primary-container">{previewAutoId}</strong>).
                   </p>
                 )}
               </div>

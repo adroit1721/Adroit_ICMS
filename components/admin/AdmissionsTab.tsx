@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   ArrowRight,
   Award,
+  Banknote,
   CheckCircle2,
   CreditCard,
   Download,
@@ -345,25 +346,31 @@ function AdmissionsTabInner() {
   const handleVerifyMfsAndFinalize = async (app: AdmissionApplication) => {
     setVerifyingAppId(app.id);
     try {
+      const channel = app.paymentSummary?.paymentChannel || 'Cash';
       const res = await verifyAdmissionPaymentAndFinalize({
         applicationId: app.id,
         markPaid: true,
-        paymentChannel: app.paymentSummary?.paymentChannel || 'Cash',
+        paymentChannel: channel,
         trxId: app.paymentSummary?.trxId,
       });
       if (!res.ok) {
-        showToast(res.error || 'Failed to verify payment.');
+        showToast(res.error || 'Failed to record fee payment.');
         return;
       }
       const payload = res.data as
         | { application?: AdmissionApplication; invoice?: StudentInvoice | null }
         | undefined;
+      const updatedApp = payload?.application || app;
+      const actionLabel = channel === 'Cash' ? 'Cash payment received' : `${channel} payment verified`;
+      const admitNote = updatedApp.admitCardIssued
+        ? ` Admit Card unlocked (${updatedApp.testRollNumber || 'Ready'}).`
+        : '';
       showToast(
-        `Verified payment & settled billing ledger for ${app.applicantName} (${app.applicationCode}).`
+        `${actionLabel} & settled billing ledger for ${app.applicantName} (${app.applicationCode}).${admitNote}`
       );
       if (payload?.application || payload?.invoice) {
         setReceiptModal({
-          application: payload.application || app,
+          application: updatedApp,
           invoice: payload.invoice || findInvoiceForApp(app),
         });
       }
@@ -569,8 +576,12 @@ function AdmissionsTabInner() {
         startRoll: Number(startRollInput) || 1001,
       });
       if (res.ok) {
+        const skippedNote =
+          res.skippedUnpaidCount && res.skippedUnpaidCount > 0
+            ? ` (${res.skippedUnpaidCount} unpaid candidate(s) skipped until fee is paid)`
+            : '';
         showToast(
-          `Admit cards synchronized (${res.issuedCount ?? 0} newly issued test roll numbers).`
+          `Admit cards synchronized: ${res.issuedCount ?? 0} newly issued test roll number(s).${skippedNote}`
         );
       } else {
         showToast(res.error || 'Failed to issue admit cards.');
@@ -752,13 +763,13 @@ function AdmissionsTabInner() {
 
         <div className="p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/25">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
-            MFS Verification Needed
+            Counter Cash &amp; MFS Pending
           </div>
           <div className="text-2xl font-bold font-mono tabular-nums text-amber-700 mt-1">
             {pendingVerificationCount}
           </div>
           <div className="text-[11px] text-on-surface-variant mt-0.5">
-            {mfsCaps?.anyLiveGateway ? 'Live Gateway API Active' : 'Manual TrxID / Counter Ready'}
+            {mfsCaps?.anyLiveGateway ? 'Live Gateway + Counter Ready' : 'Counter Cash & Manual TrxID Ready'}
           </div>
         </div>
       </div>
@@ -979,15 +990,23 @@ function AdmissionsTabInner() {
                                 </button>
                               )}
 
-                              {app && app.paymentSummary?.paymentStatus === 'Pending Verification' && (
+                              {app && payStatus !== 'Paid' && payStatus !== 'Not Required' && feeAmt > 0 && (
                                 <button
                                   type="button"
                                   disabled={verifyingAppId === app.id}
                                   onClick={() => void handleVerifyMfsAndFinalize(app)}
                                   className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                                 >
-                                  <ShieldCheck className="w-3.5 h-3.5" />
-                                  {verifyingAppId === app.id ? 'Verifying...' : 'Verify MFS & Finalize'}
+                                  {app.paymentSummary?.paymentChannel === 'Cash' ? (
+                                    <Banknote className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                  )}
+                                  {verifyingAppId === app.id
+                                    ? 'Processing...'
+                                    : app.paymentSummary?.paymentChannel === 'Cash'
+                                    ? 'Receive Cash & Finalize'
+                                    : 'Verify MFS & Finalize'}
                                 </button>
                               )}
 
@@ -1232,15 +1251,23 @@ function AdmissionsTabInner() {
                               </button>
                             )}
 
-                            {isMfsPending && (
+                            {(payStatus !== 'Paid' && payStatus !== 'Not Required' && feeAmt > 0) && (
                               <button
                                 type="button"
                                 disabled={verifyingAppId === app.id}
                                 onClick={() => void handleVerifyMfsAndFinalize(app)}
                                 className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 font-bold cursor-pointer inline-flex items-center gap-1"
                               >
-                                <ShieldCheck className="w-3.5 h-3.5" />
-                                Verify Fee
+                                {app.paymentSummary?.paymentChannel === 'Cash' || !app.paymentSummary?.paymentChannel ? (
+                                  <Banknote className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                )}
+                                {verifyingAppId === app.id
+                                  ? 'Processing...'
+                                  : app.paymentSummary?.paymentChannel === 'Cash' || !app.paymentSummary?.paymentChannel
+                                  ? 'Receive Cash'
+                                  : 'Verify MFS'}
                               </button>
                             )}
 

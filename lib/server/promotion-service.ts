@@ -191,15 +191,8 @@ export async function promoteStudentsBetweenAcademicYears(
     const nextSec = assigned?.targetSection || targetSection || stu.sectionName || 'Common';
     const nextGrp: AcademicGroup = (assigned?.targetGroup ||
       (targetHasGroups ? p.targetGroup : 'General') ||
-      stu.group) as AcademicGroup;
-
-    if (targetHasGroups && nextGrp === 'General') {
-      return {
-        ok: false,
-        status: 400,
-        error: `Student "${stu.fullName}" cannot be promoted to ${targetClass} with group "General". Assign Science, Business Studies, or Humanities.`,
-      };
-    }
+      stu.group ||
+      'General') as AcademicGroup;
 
     const nextRoll =
       assigned && typeof assigned.newRoll === 'number' && assigned.newRoll > 0

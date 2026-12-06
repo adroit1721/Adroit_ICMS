@@ -1148,12 +1148,16 @@ const issueAdmissionAdmitCards = async (params: {
   examVenue?: string;
   examRoom?: string;
   startRoll?: number;
-}): Promise<{ ok: boolean; issuedCount?: number; error?: string }> => {
+}): Promise<{ ok: boolean; issuedCount?: number; skippedUnpaidCount?: number; error?: string }> => {
   const res = await mutateServer('issueAdmissionAdmitCards', params);
   if (res.ok) {
     await refreshFromServer();
-    const data = res.data as { issuedCount?: number } | undefined;
-    return { ok: true, issuedCount: data?.issuedCount };
+    const data = res.data as { issuedCount?: number; skippedUnpaidCount?: number } | undefined;
+    return {
+      ok: true,
+      issuedCount: data?.issuedCount,
+      skippedUnpaidCount: data?.skippedUnpaidCount,
+    };
   }
   return { ok: false, error: res.error || 'Failed to issue admit cards.' };
 };
@@ -1589,6 +1593,62 @@ const submitStudentUpdateRequest = (id: string, updates: Partial<Student>) => {
   );
   notify();
   void mutateServer('submitStudentUpdateRequest', { id, updates });
+};
+
+const submitStudentGroupPreference = async (params: {
+  id: string;
+  firstChoice: 'Science' | 'Business Studies' | 'Humanities';
+  secondChoice?: 'Science' | 'Business Studies' | 'Humanities';
+  note?: string;
+  targetAcademicYear?: string;
+}): Promise<{ ok: boolean; error?: string }> => {
+  const res = await mutateServer('submitStudentGroupPreference', params);
+  if (res.ok) {
+    const pref = (res.data as Student['groupPreference']) || {
+      firstChoice: params.firstChoice,
+      secondChoice: params.secondChoice,
+      note: params.note,
+      submittedAt: new Date().toISOString(),
+      targetAcademicYear: params.targetAcademicYear,
+    };
+    globalState.students = globalState.students.map((s) =>
+      s.id === params.id ? { ...s, groupPreference: pref } : s
+    );
+    notify();
+    return { ok: true };
+  }
+  return { ok: false, error: res.error || 'Failed to save group choice.' };
+};
+
+const bulkAssignStudentGroups = async (
+  assignments: Array<{
+    studentId: string;
+    group: AcademicGroup;
+    sectionName?: string;
+    rollNumber?: number;
+  }>
+): Promise<{ ok: boolean; updatedCount?: number; error?: string }> => {
+  const res = await mutateServer('bulkAssignStudentGroups', { assignments });
+  if (res.ok) {
+    const map = new Map(assignments.map((a) => [a.studentId, a]));
+    globalState.students = globalState.students.map((s) => {
+      const a = map.get(s.id);
+      if (!a) return s;
+      return {
+        ...s,
+        group: a.group,
+        sectionName: a.sectionName ?? s.sectionName,
+        rollNumber: a.rollNumber ?? s.rollNumber,
+      };
+    });
+    notify();
+    await refreshFromServer();
+    return {
+      ok: true,
+      updatedCount: (res.data as { updatedCount?: number } | undefined)?.updatedCount ?? assignments.length,
+    };
+  }
+  return { ok: false, error: res.error || 'Failed to assign groups.' };
 };
 
 const approveStudentUpdate = (id: string, selectedFields?: Array<keyof Student>) => {
@@ -2221,6 +2281,8 @@ export function useERPStore() {
     graduateStudents,
     bulkUpdateStudentSubjects,
     submitStudentUpdateRequest,
+    submitStudentGroupPreference,
+    bulkAssignStudentGroups,
     approveStudentUpdate,
     rejectStudentUpdate,
     createExam,

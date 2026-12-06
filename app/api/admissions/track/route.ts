@@ -17,13 +17,22 @@ export async function POST(req: NextRequest) {
       applicationCode?: string;
       phone?: string;
       dateOfBirth?: string;
+      lookupMode?: 'track' | 'admit-card';
     };
 
     const applicationCode = String(body.applicationCode || '').trim().toUpperCase();
+    const lookupMode = body.lookupMode === 'admit-card' ? 'admit-card' : 'track';
     const phoneInput = body.phone ? normalizeBdMobileInput(String(body.phone)) : '';
     const dobInput = normalizeDobToIso(body.dateOfBirth);
 
-    if (!applicationCode || (!phoneInput && !dobInput)) {
+    if (!applicationCode) {
+      return NextResponse.json(
+        { error: 'Application ID / Code (e.g. APP-8901) is required.' },
+        { status: 400 }
+      );
+    }
+
+    if (lookupMode === 'track' && !phoneInput && !dobInput) {
       return NextResponse.json(
         { error: 'Application Code and Guardian Phone OR Date of Birth are required.' },
         { status: 400 }
@@ -51,14 +60,15 @@ export async function POST(req: NextRequest) {
       .map((x) => normalizeBdMobileInput(String(x)));
     const appDob = normalizeDobToIso(app.dateOfBirth);
 
-    const phoneOk = Boolean(phoneInput && appPhones.includes(phoneInput));
-    const dobOk = Boolean(dobInput && appDob && appDob === dobInput);
-
-    if (!phoneOk && !dobOk) {
-      return NextResponse.json(
-        { error: 'Verification failed. Phone number or Date of Birth does not match.' },
-        { status: 403 }
-      );
+    if (lookupMode === 'track') {
+      const phoneOk = Boolean(phoneInput && appPhones.includes(phoneInput));
+      const dobOk = Boolean(dobInput && appDob && appDob === dobInput);
+      if (!phoneOk && !dobOk) {
+        return NextResponse.json(
+          { error: 'Verification failed. Phone number or Date of Birth does not match.' },
+          { status: 403 }
+        );
+      }
     }
 
     let invoice: StudentInvoice | null = null;
@@ -81,9 +91,72 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const feeAmount =
+      typeof app.paymentSummary?.feeAmount === 'number'
+        ? app.paymentSummary.feeAmount
+        : invoice?.totalPayable ?? 0;
+    const effectivePaymentStatus =
+      invoice?.status === 'Paid'
+        ? 'Paid'
+        : app.paymentSummary?.paymentStatus || (feeAmount <= 0 ? 'Not Required' : 'Pending Verification');
+    const isPaid =
+      feeAmount <= 0 ||
+      effectivePaymentStatus === 'Paid' ||
+      effectivePaymentStatus === 'Not Required' ||
+      app.paymentSummary?.paymentChannel === 'Waived';
+
+    const admitCardEligible = Boolean(
+      app.applicationType !== 're-admission' && isPaid && (app.admitCardIssued || app.testRollNumber)
+    );
+
+    const paymentBlockedReason = !isPaid
+      ? `Admission fee (৳${feeAmount.toLocaleString()}) is still ${effectivePaymentStatus}. Please complete ${
+          app.paymentSummary?.paymentChannel === 'Cash'
+            ? 'cash payment at the school office counter'
+            : 'fee verification'
+        } using your Payment Slip to unlock your Admit Card.`
+      : app.applicationType === 're-admission'
+      ? 'Re-admission applicants do not require an admission test Admit Card.'
+      : !app.admitCardIssued && !app.testRollNumber
+      ? 'Payment is verified, but the Admit Card / Exam Schedule has not been published for this class yet.'
+      : undefined;
+
+    if (lookupMode === 'admit-card' && !isPaid) {
+      // Return only safe non-PII payment/application summary when unpaid without second factor
+      return NextResponse.json({
+        ok: true,
+        admitCardEligible: false,
+        paymentBlockedReason,
+        application: {
+          id: app.id,
+          applicationCode: app.applicationCode,
+          applicationType: app.applicationType,
+          applicantName: app.applicantName,
+          grade: app.grade,
+          group: app.group,
+          appliedDate: app.appliedDate,
+          targetAcademicYear: app.targetAcademicYear,
+          status: app.status,
+          paymentSummary: {
+            ...app.paymentSummary,
+            feeAmount,
+            paymentStatus: effectivePaymentStatus,
+          },
+        },
+        invoice,
+      });
+    }
+
     return NextResponse.json({
       ok: true,
-      application: app,
+      admitCardEligible,
+      paymentBlockedReason,
+      application: {
+        ...app,
+        paymentSummary: app.paymentSummary
+          ? { ...app.paymentSummary, paymentStatus: effectivePaymentStatus }
+          : undefined,
+      },
       invoice,
     });
   } catch (err) {

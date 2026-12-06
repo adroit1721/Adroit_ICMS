@@ -11,6 +11,7 @@ import {
   FileSearch,
   FileText,
   GraduationCap,
+  Lock,
   Printer,
   Receipt,
   Search,
@@ -75,7 +76,7 @@ function AdmissionsContent() {
   const effectiveClasses = wingFilteredClasses.length > 0 ? wingFilteredClasses : academicClasses;
   const openNewClasses = effectiveClasses.filter((c) => c.openForNewAdmission !== false);
 
-  const [portalMode, setPortalMode] = useState<'new' | 're-admission' | 'track'>('new');
+  const [portalMode, setPortalMode] = useState<'new' | 're-admission' | 'admit-card' | 'track'>('new');
 
   // Re-admission lookup state
   const [prevYear, setPrevYear] = useState(
@@ -100,6 +101,19 @@ function AdmissionsContent() {
   const [trackedResult, setTrackedResult] = useState<{
     application: AdmissionApplication;
     invoice: StudentInvoice | null;
+    admitCardEligible?: boolean;
+    paymentBlockedReason?: string;
+  } | null>(null);
+
+  // Quick Admit Card lookup by Application ID state
+  const [admitLookupCode, setAdmitLookupCode] = useState('');
+  const [admitLookupLoading, setAdmitLookupLoading] = useState(false);
+  const [admitLookupError, setAdmitLookupError] = useState<string | null>(null);
+  const [admitLookupResult, setAdmitLookupResult] = useState<{
+    application: AdmissionApplication;
+    invoice: StudentInvoice | null;
+    admitCardEligible: boolean;
+    paymentBlockedReason?: string;
   } | null>(null);
 
   // Slip, Dual Receipt & Admit Card print modals
@@ -120,10 +134,19 @@ function AdmissionsContent() {
       const code = params.get('code');
       const mode = params.get('mode');
       if (code) {
-        setPortalMode('track');
-        setTrackCode(code.toUpperCase());
+        if (mode === 'admit-card') {
+          setPortalMode('admit-card');
+          setAdmitLookupCode(code.toUpperCase());
+        } else {
+          setPortalMode('track');
+          setTrackCode(code.toUpperCase());
+        }
       } else if (mode === 're-admission') {
         setPortalMode('re-admission');
+      } else if (mode === 'admit-card') {
+        setPortalMode('admit-card');
+      } else if (mode === 'track') {
+        setPortalMode('track');
       }
     }, 0);
     return () => clearTimeout(timer);
@@ -213,6 +236,8 @@ function AdmissionsContent() {
       const json = (await res.json()) as {
         ok?: boolean;
         error?: string;
+        admitCardEligible?: boolean;
+        paymentBlockedReason?: string;
         application?: AdmissionApplication;
         invoice?: StudentInvoice | null;
       };
@@ -223,11 +248,64 @@ function AdmissionsContent() {
       setTrackedResult({
         application: json.application,
         invoice: json.invoice || null,
+        admitCardEligible: json.admitCardEligible,
+        paymentBlockedReason: json.paymentBlockedReason,
       });
     } catch (err) {
       setTrackError(err instanceof Error ? err.message : 'Unable to track application.');
     } finally {
       setTrackLoading(false);
+    }
+  };
+
+  const handleAdmitCardLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdmitLookupError(null);
+    setAdmitLookupResult(null);
+
+    if (!admitLookupCode.trim()) {
+      setAdmitLookupError('Enter your Application ID / Code (e.g. APP-8901).');
+      return;
+    }
+
+    setAdmitLookupLoading(true);
+    try {
+      const res = await fetch('/api/admissions/track', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'erp-client',
+        },
+        body: JSON.stringify({
+          applicationCode: admitLookupCode.trim().toUpperCase(),
+          lookupMode: 'admit-card',
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        admitCardEligible?: boolean;
+        paymentBlockedReason?: string;
+        application?: AdmissionApplication;
+        invoice?: StudentInvoice | null;
+      };
+      if (!res.ok || !json.ok || !json.application) {
+        setAdmitLookupError(json.error || 'Could not locate admission record.');
+        return;
+      }
+      setAdmitLookupResult({
+        application: json.application,
+        invoice: json.invoice || null,
+        admitCardEligible: Boolean(json.admitCardEligible),
+        paymentBlockedReason: json.paymentBlockedReason,
+      });
+      if (json.admitCardEligible) {
+        setAdmitCardApp(json.application);
+      }
+    } catch (err) {
+      setAdmitLookupError(err instanceof Error ? err.message : 'Unable to verify Admit Card.');
+    } finally {
+      setAdmitLookupLoading(false);
     }
   };
 
@@ -272,8 +350,8 @@ function AdmissionsContent() {
           </div>
         </div>
 
-        {/* 3-Mode Selector */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-6 pt-5 border-t border-outline-variant/20">
+        {/* 4-Mode Selector */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-6 pt-5 border-t border-outline-variant/20">
           <button
             type="button"
             onClick={() => setPortalMode('new')}
@@ -287,7 +365,7 @@ function AdmissionsContent() {
             <div>
               <div className="text-xs font-bold">New Admission</div>
               <div className={`text-[11px] ${portalMode === 'new' ? 'text-on-primary/80' : 'text-on-surface-variant'}`}>
-                Apply to any open class with full form
+                Apply to any open class with form
               </div>
             </div>
           </button>
@@ -305,7 +383,25 @@ function AdmissionsContent() {
             <div>
               <div className="text-xs font-bold">Re-admission (Promoted)</div>
               <div className={`text-[11px] ${portalMode === 're-admission' ? 'text-on-primary/80' : 'text-on-surface-variant'}`}>
-                Previous roll lookup &amp; upper class enroll
+                Generate form &amp; cash slip
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPortalMode('admit-card')}
+            className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
+              portalMode === 'admit-card'
+                ? 'bg-primary-container text-on-primary border-primary-container shadow-xs'
+                : 'bg-surface-container-low/70 border-outline-variant/30 text-on-surface hover:bg-surface-container-low'
+            }`}
+          >
+            <Award className="w-5 h-5 shrink-0" />
+            <div>
+              <div className="text-xs font-bold">Download Admit Card</div>
+              <div className={`text-[11px] ${portalMode === 'admit-card' ? 'text-on-primary/80' : 'text-on-surface-variant'}`}>
+                Get Admit Card via Application ID
               </div>
             </div>
           </button>
@@ -321,9 +417,9 @@ function AdmissionsContent() {
           >
             <FileSearch className="w-5 h-5 shrink-0" />
             <div>
-              <div className="text-xs font-bold">Track &amp; Print Slip / Receipt</div>
+              <div className="text-xs font-bold">Track &amp; Print Slip</div>
               <div className={`text-[11px] ${portalMode === 'track' ? 'text-on-primary/80' : 'text-on-surface-variant'}`}>
-                Reprint A4 form &amp; Dual-Copy receipt
+                Reprint A4 form &amp; Money receipt
               </div>
             </div>
           </button>
@@ -427,6 +523,27 @@ function AdmissionsContent() {
       {/* MODE 2: RE-ADMISSION (PROMOTED STUDENTS) */}
       {portalMode === 're-admission' && (
         <section className="space-y-6 no-print">
+          <div className="rounded-2xl bg-emerald-50/80 border border-emerald-200 p-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs text-emerald-950">
+            <div>
+              <div className="font-bold">1. Verify Promoted Record</div>
+              <p className="text-[11px] opacity-90 mt-0.5">
+                Lookup using Previous Class, Previous Roll, and Date of Birth or permanent Student ID. Your Student ID stays unchanged across classes.
+              </p>
+            </div>
+            <div>
+              <div className="font-bold">2. Generate Form &amp; Payment Slip</div>
+              <p className="text-[11px] opacity-90 mt-0.5">
+                Review your promoted class details and generate your printable A4 Re-admission Form &amp; Office Cash Payment Slip.
+              </p>
+            </div>
+            <div>
+              <div className="font-bold">3. Pay Fees &amp; Submit at School Counter</div>
+              <p className="text-[11px] opacity-90 mt-0.5">
+                Bring the printed Re-admission Form &amp; Cash Slip to the school office counter to pay fees and finalize enrollment.
+              </p>
+            </div>
+          </div>
+
           {/* Step 1: Verified Promoted Student Lookup */}
           <form
             onSubmit={handleReAdmissionLookup}
@@ -438,7 +555,7 @@ function AdmissionsContent() {
                 Promoted Student Verification &amp; Re-Admission Lookup
               </h2>
               <p className="text-xs text-on-surface-variant mt-0.5">
-                Enter your previous Academic Year, Previous Class, and Previous Roll Number along with Date of Birth or Student ID to check promotion eligibility and load your pre-filled Re-admission form.
+                Enter your previous Academic Year, Previous Class, and Previous Roll Number along with Date of Birth or Student ID to load your pre-filled Re-admission Form &amp; Payment Slip.
               </p>
             </div>
 
@@ -713,7 +830,122 @@ function AdmissionsContent() {
         </section>
       )}
 
-      {/* MODE 3: TRACK & PRINT SLIP / DUAL RECEIPT */}
+      {/* MODE 3: DOWNLOAD ADMIT CARD BY APPLICATION ID */}
+      {portalMode === 'admit-card' && (
+        <section className="space-y-6 no-print">
+          <form
+            onSubmit={handleAdmitCardLookup}
+            className="rounded-3xl bg-white border border-outline-variant/25 p-6 sm:p-8 space-y-5 shadow-xs"
+          >
+            <div className="border-b border-outline-variant/20 pb-3">
+              <h2 className="text-lg font-bold text-on-surface flex items-center gap-2">
+                <Award className="w-5 h-5 text-primary-container" />
+                Download Admission Test Admit Card (By Application ID)
+              </h2>
+              <p className="text-xs text-on-surface-variant mt-0.5">
+                Enter your Application ID (e.g. APP-8901). Once your admission test fee is paid at the school counter (or verified via MFS), your Admit Card and Test Roll will download immediately.
+              </p>
+            </div>
+
+            {admitLookupError && (
+              <div className="p-3.5 rounded-xl bg-error-container border border-error/30 text-on-error-container text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{admitLookupError}</span>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end text-xs">
+              <div className="flex-1 max-w-sm">
+                <label className="block font-semibold text-on-surface mb-1">
+                  Application ID / Code *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={admitLookupCode}
+                  onChange={(e) => setAdmitLookupCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. APP-8901"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold uppercase"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={admitLookupLoading}
+                className="px-6 py-2.5 rounded-xl bg-primary-container hover:bg-primary disabled:opacity-50 text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Search className="w-4 h-4" />
+                {admitLookupLoading ? 'Verifying...' : 'Verify Payment & Get Admit Card'}
+              </button>
+            </div>
+          </form>
+
+          {admitLookupResult && (
+            <div
+              className={`rounded-3xl p-6 border text-xs flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs ${
+                admitLookupResult.admitCardEligible
+                  ? 'bg-white border-emerald-300'
+                  : 'bg-amber-50 border-amber-300 text-amber-950'
+              }`}
+            >
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-bold text-sm text-primary-container">
+                    {admitLookupResult.application.applicationCode}
+                  </span>
+                  <span className="font-bold text-on-surface">
+                    {admitLookupResult.application.applicantName}
+                  </span>
+                  <span className="text-on-surface-variant">
+                    &bull; {admitLookupResult.application.grade}
+                  </span>
+                </div>
+                {admitLookupResult.admitCardEligible ? (
+                  <p className="text-emerald-900 font-semibold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    Fee Payment Verified &bull; Test Roll:{' '}
+                    <span className="font-mono font-bold">
+                      {admitLookupResult.application.testRollNumber}
+                    </span>
+                  </p>
+                ) : (
+                  <p className="font-semibold flex items-center gap-1.5 text-amber-900">
+                    <Lock className="w-4 h-4 shrink-0" />
+                    {admitLookupResult.paymentBlockedReason ||
+                      'Admit Card is locked until fee payment is confirmed by the office counter.'}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {admitLookupResult.admitCardEligible ? (
+                  <button
+                    type="button"
+                    onClick={() => setAdmitCardApp(admitLookupResult.application)}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    Open &amp; Print Admit Card
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPortalMode('track');
+                      setTrackCode(admitLookupResult.application.applicationCode);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-900 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4" />
+                    Print Counter Payment Slip (Track Mode)
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* MODE 4: TRACK & PRINT SLIP / DUAL RECEIPT */}
       {portalMode === 'track' && (
         <section className="space-y-6 no-print">
           <form
@@ -884,22 +1116,57 @@ function AdmissionsContent() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {(trackedResult.application.admitCardIssued ||
-                    trackedResult.application.testRollNumber ||
-                    effectiveClasses.some(
+                  {(() => {
+                    const feeAmt =
+                      trackedResult.application.paymentSummary?.feeAmount ??
+                      trackedResult.invoice?.totalPayable ??
+                      0;
+                    const pStatus =
+                      trackedResult.invoice?.status === 'Paid'
+                        ? 'Paid'
+                        : trackedResult.application.paymentSummary?.paymentStatus;
+                    const isPaid =
+                      feeAmt <= 0 ||
+                      pStatus === 'Paid' ||
+                      pStatus === 'Not Required' ||
+                      trackedResult.application.paymentSummary?.paymentChannel === 'Waived';
+                    const isWrittenClass = effectiveClasses.some(
                       (c) =>
                         c.name === trackedResult.application.grade &&
                         c.screeningMethod === 'written_exam'
-                    )) && (
-                    <button
-                      type="button"
-                      onClick={() => setAdmitCardApp(trackedResult.application)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
-                    >
-                      <Award className="w-4 h-4" />
-                      Download Admit Card
-                    </button>
-                  )}
+                    );
+                    const hasExamAdmit =
+                      trackedResult.application.applicationType !== 're-admission' &&
+                      (trackedResult.application.admitCardIssued ||
+                        Boolean(trackedResult.application.testRollNumber) ||
+                        isWrittenClass);
+
+                    if (!hasExamAdmit) return null;
+
+                    if (isPaid && (trackedResult.application.admitCardIssued || trackedResult.application.testRollNumber)) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setAdmitCardApp(trackedResult.application)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <Award className="w-4 h-4" />
+                          Download Admit Card
+                        </button>
+                      );
+                    }
+
+                    return (
+                      <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-[11px] font-semibold">
+                        <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                        <span>
+                          {!isPaid
+                            ? 'Pay Fee at Counter to Unlock Admit Card'
+                            : 'Admit Card Scheduling Pending'}
+                        </span>
+                      </div>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => setSlipModal(trackedResult)}

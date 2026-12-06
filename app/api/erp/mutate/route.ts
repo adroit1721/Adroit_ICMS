@@ -263,6 +263,63 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, syncVersion });
     }
 
+    // Student portal group preference submission (Class 8 -> Class 9 Science / Business Studies / Humanities)
+    if (action === 'submitStudentGroupPreference') {
+      const id = typeof payload.id === 'string' ? payload.id.trim() : '';
+      const allowedByStudent = session?.portal === 'student' && session.userId === id;
+      if (!allowedByStudent && !isAdminSession(session)) {
+        return NextResponse.json({ error: 'Unauthorized group choice submission.' }, { status: 403 });
+      }
+      const allowedGroups = new Set(['Science', 'Business Studies', 'Humanities']);
+      const firstChoice = String(payload.firstChoice || '').trim();
+      const secondChoiceRaw = String(payload.secondChoice || '').trim();
+      const note = typeof payload.note === 'string' ? payload.note.trim().slice(0, 300) : '';
+      const targetAcademicYear =
+        typeof payload.targetAcademicYear === 'string'
+          ? payload.targetAcademicYear.trim()
+          : undefined;
+
+      if (!id || !allowedGroups.has(firstChoice)) {
+        return NextResponse.json(
+          { error: 'Please select a valid 1st Choice Group (Science, Business Studies, or Humanities).' },
+          { status: 400 }
+        );
+      }
+
+      const secondChoice =
+        secondChoiceRaw && allowedGroups.has(secondChoiceRaw) && secondChoiceRaw !== firstChoice
+          ? (secondChoiceRaw as 'Science' | 'Business Studies' | 'Humanities')
+          : undefined;
+
+      const studentsCol = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
+      const existing = await studentsCol.findOne({ id });
+      if (!existing) {
+        return NextResponse.json({ error: 'Student not found.' }, { status: 404 });
+      }
+
+      const nowIso = new Date().toISOString();
+      const groupPreference = {
+        firstChoice: firstChoice as 'Science' | 'Business Studies' | 'Humanities',
+        ...(secondChoice ? { secondChoice } : {}),
+        ...(note ? { note } : {}),
+        submittedAt: nowIso,
+        ...(targetAcademicYear ? { targetAcademicYear } : {}),
+      };
+
+      await studentsCol.updateOne(
+        { id },
+        {
+          $set: {
+            groupPreference,
+            updatedAt: nowIso,
+          },
+        }
+      );
+
+      const syncVersion = await bumpSyncVersion(db, 'students');
+      return NextResponse.json({ ok: true, data: groupPreference, syncVersion });
+    }
+
     // Fee payment recording (Admin OR Student paying their own fee)
     if (action === 'recordFeePayment') {
       const studentId = typeof payload.studentId === 'string' ? payload.studentId.trim() : '';
@@ -2197,7 +2254,18 @@ export async function POST(req: NextRequest) {
         if (grade) query.grade = grade;
         if (intakeYear) query.targetAcademicYear = intakeYear;
 
-        const apps = await appCol.find(query).toArray();
+        const includeUnpaid = Boolean(payload.includeUnpaid);
+        const [apps, allInvoices] = await Promise.all([
+          appCol.find(query).toArray(),
+          db.collection<StudentInvoice>(COLLECTIONS.INVOICES).find({ applicationId: { $exists: true } }).toArray(),
+        ]);
+        const invoiceByAppId = new Map<string, StudentInvoice>();
+        for (const inv of allInvoices) {
+          if (inv.applicationId) {
+            invoiceByAppId.set(inv.applicationId, inv);
+          }
+        }
+
         let maxExistingRoll = requestedStart - 1;
         for (const app of apps) {
           if (app.testRollNumber) {
@@ -2212,9 +2280,27 @@ export async function POST(req: NextRequest) {
         }
         let rollCounter = maxExistingRoll + 1;
         let issuedCount = 0;
+        let skippedUnpaidCount = 0;
         const now = new Date().toISOString();
 
         for (const app of apps) {
+          const linkedInv = invoiceByAppId.get(app.id);
+          const feeAmt =
+            typeof app.paymentSummary?.feeAmount === 'number'
+              ? app.paymentSummary.feeAmount
+              : linkedInv?.totalPayable ?? 0;
+          const isAppPaid =
+            feeAmt <= 0 ||
+            app.paymentSummary?.paymentStatus === 'Paid' ||
+            app.paymentSummary?.paymentStatus === 'Not Required' ||
+            app.paymentSummary?.paymentChannel === 'Waived' ||
+            linkedInv?.status === 'Paid';
+
+          if (!includeUnpaid && !isAppPaid) {
+            skippedUnpaidCount++;
+            continue;
+          }
+
           if (!app.testRollNumber) {
             const yrShort = (intakeYear || app.targetAcademicYear || String(new Date().getFullYear())).slice(-2);
             const numStr = String(rollCounter++).padStart(4, '0');
@@ -2229,16 +2315,20 @@ export async function POST(req: NextRequest) {
                   examVenue: examVenue || app.examVenue || 'Main Campus Examination Center',
                   examRoom: examRoom || app.examRoom || 'Hall 101',
                   seatNumber: String(rollCounter - 1),
-                  selectionStatus: app.selectionStatus === 'selected' || app.selectionStatus === 'admitted' ? app.selectionStatus : 'admit_issued',
+                  selectionStatus:
+                    app.selectionStatus === 'selected' || app.selectionStatus === 'admitted'
+                      ? app.selectionStatus
+                      : 'admit_issued',
                 },
               }
             );
             issuedCount++;
-          } else if (examVenue || examRoom) {
+          } else if (examVenue || examRoom || !app.admitCardIssued) {
             await appCol.updateOne(
               { id: app.id },
               {
                 $set: {
+                  admitCardIssued: true,
                   ...(examVenue ? { examVenue } : {}),
                   ...(examRoom ? { examRoom } : {}),
                 },
@@ -2247,7 +2337,7 @@ export async function POST(req: NextRequest) {
           }
         }
         const syncVersion = await bumpSyncVersion(db, 'admissions');
-        return NextResponse.json({ ok: true, issuedCount, syncVersion });
+        return NextResponse.json({ ok: true, issuedCount, skippedUnpaidCount, syncVersion });
       }
 
       case 'saveAdmissionExamScores': {
@@ -2973,6 +3063,75 @@ export async function POST(req: NextRequest) {
       case 'seedNctbPresets': {
         const result = await seedNctbPresetsToDb(db);
         return NextResponse.json({ ok: true, data: result });
+      }
+
+      case 'bulkAssignStudentGroups': {
+        const rawAssignments = Array.isArray(payload.assignments)
+          ? (payload.assignments as Array<{
+              studentId: string;
+              group: AcademicGroup;
+              sectionName?: string;
+              rollNumber?: number;
+            }>)
+          : [];
+        if (rawAssignments.length === 0) {
+          return NextResponse.json({ error: 'No group assignments provided.' }, { status: 400 });
+        }
+
+        const allowedGroups = new Set<AcademicGroup>([
+          'General',
+          'Science',
+          'Business Studies',
+          'Humanities',
+        ]);
+        const studentsCol = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
+        const targetIds = rawAssignments.map((a) => String(a.studentId || '').trim()).filter(Boolean);
+        const existingDocs = await studentsCol.find({ id: { $in: targetIds } }).toArray();
+        const docMap = new Map(existingDocs.map((d) => [d.id, d]));
+
+        const nowIso = new Date().toISOString();
+        let updatedCount = 0;
+
+        for (const item of rawAssignments) {
+          const sid = String(item.studentId || '').trim();
+          const stu = docMap.get(sid);
+          if (!stu) continue;
+          const nextGrp = allowedGroups.has(item.group) ? item.group : stu.group;
+          const nextSec =
+            typeof item.sectionName === 'string' && item.sectionName.trim()
+              ? item.sectionName.trim()
+              : stu.sectionName;
+          const nextRoll =
+            typeof item.rollNumber === 'number' && Number.isFinite(item.rollNumber) && item.rollNumber > 0
+              ? Math.floor(item.rollNumber)
+              : stu.rollNumber;
+
+          await studentsCol.updateOne(
+            { id: sid },
+            {
+              $set: {
+                group: nextGrp,
+                sectionName: nextSec,
+                rollNumber: nextRoll,
+                ...(stu.reAdmissionState
+                  ? {
+                      reAdmissionState: {
+                        ...stu.reAdmissionState,
+                        targetGroup: nextGrp,
+                        targetSectionName: nextSec,
+                        targetRollNumber: nextRoll,
+                      },
+                    }
+                  : {}),
+                updatedAt: nowIso,
+              },
+            }
+          );
+          updatedCount++;
+        }
+
+        const syncVersion = await bumpSyncVersion(db, 'students');
+        return NextResponse.json({ ok: true, updatedCount, syncVersion });
       }
 
       case 'resetOperationalData': {

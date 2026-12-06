@@ -653,8 +653,55 @@ export async function finalizeAdmissionOrReAdmission(
     ...(smsNotifiedAt ? { smsNotifiedAt } : {}),
   };
 
+  // Auto-issue Admission Test Admit Card upon payment verification for entrance-test classes
+  let admitCardPatch: Partial<AdmissionApplication> = {};
+  const isEntranceClass =
+    appType === 'new' &&
+    (clsObj?.screeningMethod === 'written_exam' || Boolean(clsObj?.examDate));
+  if (isNowPaid && isEntranceClass && !app.admitCardIssued) {
+    let generatedTestRoll = app.testRollNumber;
+    if (!generatedTestRoll) {
+      const yrShort = (
+        app.targetAcademicYear ||
+        intake.academicYear ||
+        String(new Date().getFullYear())
+      ).slice(-2);
+      const existingAdmits = await appCol
+        .find(
+          { testRollNumber: { $exists: true, $ne: '' } },
+          { projection: { testRollNumber: 1 } }
+        )
+        .toArray();
+      let maxNum = 1000;
+      for (const existing of existingAdmits) {
+        const match = String(existing.testRollNumber || '').match(/(\d+)$/);
+        if (match) {
+          const parsed = parseInt(match[1], 10);
+          if (!Number.isNaN(parsed) && parsed > maxNum) {
+            maxNum = parsed;
+          }
+        }
+      }
+      generatedTestRoll = `ADM-${yrShort}-${String(maxNum + 1).padStart(4, '0')}`;
+    }
+    const seatNumeric = generatedTestRoll.match(/(\d+)$/)?.[1] || '1';
+    admitCardPatch = {
+      testRollNumber: generatedTestRoll,
+      admitCardIssued: true,
+      admitCardIssuedAt: app.admitCardIssuedAt || nowIso,
+      examVenue: app.examVenue || clsObj?.examVenue || 'Main Campus Examination Center',
+      examRoom: app.examRoom || 'Hall 101',
+      seatNumber: app.seatNumber || String(parseInt(seatNumeric, 10)),
+      selectionStatus:
+        app.selectionStatus === 'selected' || app.selectionStatus === 'admitted'
+          ? app.selectionStatus
+          : 'admit_issued',
+    };
+  }
+
   const updatedAppPatch: Partial<AdmissionApplication> = {
     status: linkedStudent ? 'Admitted' : app.status === 'Pending' && isNowPaid ? 'Approved' : app.status,
+    ...admitCardPatch,
     ...(linkedStudent
       ? {
           linkedStudentId: linkedStudent.id,

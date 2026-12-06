@@ -293,7 +293,7 @@ export default function StudentPromoteModal({
   const failedCount = previewRows.filter((r) => r.hasExamRecord && r.isPassed === false).length;
   const passedCount = previewRows.filter((r) => r.hasExamRecord && r.isPassed === true).length;
   const collisionCount = resolvedRows.filter((r) => r.hasCollision).length;
-  const missingGroupCount = includedRows.filter(
+  const provisionalGroupCount = includedRows.filter(
     (r) => targetHasGroups && r.finalGroup === 'General'
   ).length;
 
@@ -309,12 +309,6 @@ export default function StudentPromoteModal({
     }
     if (promotionKind === 'result' && !selectedExam) {
       setErrorMsg('Select an exam for Result-Wise promotion, or switch to Simple Next Class.');
-      return;
-    }
-    if (missingGroupCount > 0) {
-      setErrorMsg(
-        `${targetClass} requires a valid Academic Group (Science / Business Studies / Humanities) for all promoted students.`
-      );
       return;
     }
     if (collisionCount > 0) {
@@ -618,7 +612,8 @@ export default function StudentPromoteModal({
                   }}
                   className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold text-xs"
                 >
-                  <option value="KEEP">Keep Current / Auto-Assign</option>
+                  <option value="KEEP">Keep Current / Provisional (Assign Later)</option>
+                  <option value="General">All &rarr; Provisional (General — Assign Later)</option>
                   {targetGroupOptions.map((g) => (
                     <option key={g} value={g}>
                       All → {g}
@@ -711,6 +706,13 @@ export default function StudentPromoteModal({
                 />
                 <span>Hold Back / Exclude Failed Students</span>
               </label>
+            </div>
+          )}
+
+          {provisionalGroupCount > 0 && (
+            <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 text-[11px] font-medium">
+              <strong>{provisionalGroupCount}</strong> student(s) will promote with{' '}
+              <strong>Provisional (General)</strong> group. Permanent Student IDs remain unchanged, and students can submit their 1st/2nd group preferences before Admin assigns Science/Business Studies/Humanities in the Group Allocation Desk.
             </div>
           )}
 
@@ -828,6 +830,7 @@ export default function StudentPromoteModal({
                           }
                           className="px-2 py-1 rounded-lg bg-surface-container-low border border-outline-variant/30 text-xs font-medium"
                         >
+                          <option value="General">Provisional (General)</option>
                           {targetGroupOptions.map((g) => (
                             <option key={g} value={g}>
                               {g}
