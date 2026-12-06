@@ -59,16 +59,49 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const [settings, clsObj] = await Promise.all([
-      ensureSettingsDoc(db),
-      db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).findOne({ name: grade }),
-    ]);
+    const settings = await ensureSettingsDoc(db);
+    const intakeAnn = settings.admissionFormConfig?.intakeAnnouncement;
+    const requestedYear =
+      String(p.targetAcademicYear || '').trim() || intakeAnn?.targetAcademicYear || '';
+    const matchingClasses = await db
+      .collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES)
+      .find({ name: grade })
+      .toArray();
+    const clsObj =
+      (requestedYear
+        ? matchingClasses.find(
+            (c) => c.activeCycle === requestedYear || c.intakeYear === requestedYear
+          )
+        : undefined) || matchingClasses[0] || null;
 
-    if (!isAdmin && applicationType === 'new' && !settings.cmsConfig.isAdmissionOpen) {
-      return NextResponse.json(
-        { error: 'Online New Admission portal is currently paused by administration.' },
-        { status: 403 }
-      );
+    if (!isAdmin && applicationType === 'new') {
+      if (intakeAnn?.status === 'Announced' && !settings.cmsConfig.isAdmissionOpen) {
+        return NextResponse.json(
+          {
+            error: `New Admission for ${intakeAnn.targetAcademicYear || 'the upcoming session'} has been announced and will open automatically once Annual Promotion is triggered.`,
+          },
+          { status: 403 }
+        );
+      }
+      if (!settings.cmsConfig.isAdmissionOpen) {
+        return NextResponse.json(
+          { error: 'Online New Admission portal is currently paused by administration.' },
+          { status: 403 }
+        );
+      }
+      if (
+        intakeAnn?.status === 'Open' &&
+        Array.isArray(intakeAnn.openNewClasses) &&
+        intakeAnn.openNewClasses.length > 0 &&
+        !intakeAnn.openNewClasses.includes(grade)
+      ) {
+        return NextResponse.json(
+          {
+            error: `${grade} is not part of the active ${intakeAnn.targetAcademicYear || ''} New Admission intake.`,
+          },
+          { status: 403 }
+        );
+      }
     }
 
     const intake = resolveClassIntakeFees(clsObj, applicationType, settings.instituteRules);

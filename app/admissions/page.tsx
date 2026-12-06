@@ -28,6 +28,7 @@ import {
 } from '@/lib/types';
 import {
   classMatchesEnabledWings,
+  deduplicateClassesByName,
   formatGroupSectionDisplay,
   formatInstituteSessionBanner,
 } from '@/lib/academic-helpers';
@@ -70,11 +71,22 @@ function AdmissionsContent() {
     mfsConfig,
   } = state;
 
+  const intakeAnn = admissionFormConfig?.intakeAnnouncement;
   const wingFilteredClasses = academicClasses.filter((c) =>
     classMatchesEnabledWings(c, instituteRules)
   );
-  const effectiveClasses = wingFilteredClasses.length > 0 ? wingFilteredClasses : academicClasses;
-  const openNewClasses = effectiveClasses.filter((c) => c.openForNewAdmission !== false);
+  const rawClasses = wingFilteredClasses.length > 0 ? wingFilteredClasses : academicClasses;
+  const effectiveClasses = deduplicateClassesByName(
+    rawClasses,
+    intakeAnn?.targetAcademicYear,
+    instituteRules
+  );
+  const effectiveOpenNewClasses = effectiveClasses.filter((c) =>
+    intakeAnn?.status === 'Open' && intakeAnn.openNewClasses.length > 0
+      ? intakeAnn.openNewClasses.includes(c.name) && c.openForNewAdmission !== false
+      : c.openForNewAdmission !== false
+  );
+  const openNewClasses = effectiveOpenNewClasses;
 
   const [portalMode, setPortalMode] = useState<'new' | 're-admission' | 'admit-card' | 'track'>('new');
 
@@ -319,16 +331,15 @@ function AdmissionsContent() {
               className={`inline-flex items-center gap-2 px-3 py-1 rounded-lg text-xs font-bold border ${
                 cmsConfig.isAdmissionOpen
                   ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                  : 'bg-amber-50 text-amber-900 border-amber-200'
+                  : intakeAnn?.status === 'Announced'
+                  ? 'bg-amber-50 text-amber-900 border-amber-200'
+                  : 'bg-surface-container text-on-surface-variant border-outline-variant/30'
               }`}
             >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  cmsConfig.isAdmissionOpen ? 'bg-emerald-600' : 'bg-amber-600'
-                }`}
-              />
               {cmsConfig.isAdmissionOpen
-                ? `${formatInstituteSessionBanner(instituteRules)} — Admissions & Re-Admissions Live`
+                ? `${formatInstituteSessionBanner(instituteRules)} · Admissions & Re-Admissions Open`
+                : intakeAnn?.status === 'Announced'
+                ? `${intakeAnn.targetAcademicYear} Intake Announced · Opens Upon Annual Promotion`
                 : 'New Intake Window Paused · Re-Admission & Slip Lookup Available'}
             </span>
 
@@ -429,7 +440,92 @@ function AdmissionsContent() {
       {/* MODE 1: NEW ADMISSION */}
       {portalMode === 'new' && (
         <section className="space-y-6 no-print">
-          {!cmsConfig.isAdmissionOpen ? (
+          {!cmsConfig.isAdmissionOpen && intakeAnn?.status === 'Announced' ? (
+            <div className="rounded-3xl bg-white border border-outline-variant/25 p-7 sm:p-9 space-y-6">
+              <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 border-b border-outline-variant/20 pb-5">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="text-xs font-bold text-amber-800 uppercase tracking-wider">
+                    Upcoming Intake Announced · Session {intakeAnn.targetAcademicYear}
+                  </div>
+                  <h2 className="text-xl sm:text-2xl font-bold text-on-surface">
+                    {intakeAnn.title}
+                  </h2>
+                  {intakeAnn.noticeText && (
+                    <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
+                      {intakeAnn.noticeText}
+                    </p>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 text-xs space-y-1 shrink-0 lg:max-w-xs">
+                  <div className="font-bold text-amber-950">Waiting for Promotion Trigger</div>
+                  <p className="text-[11px] text-amber-900 leading-relaxed">
+                    Online applications for New Admission will open automatically as soon as Administration triggers Annual Promotion into{' '}
+                    <strong className="font-mono">{intakeAnn.targetAcademicYear}</strong>.
+                  </p>
+                  {intakeAnn.applicationDeadline && (
+                    <div className="pt-1 text-[11px] font-semibold text-amber-950">
+                      Expected Deadline: {intakeAnn.applicationDeadline}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Announced Classes & Fee Schedule Preview */}
+              <div className="space-y-3">
+                <div className="text-xs font-bold text-on-surface flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4 text-primary-container" />
+                  Announced New Admission Classes &amp; Fee Preview
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                  {effectiveClasses
+                    .filter((cls) =>
+                      intakeAnn.openNewClasses.length > 0
+                        ? intakeAnn.openNewClasses.includes(cls.name)
+                        : cls.openForNewAdmission !== false
+                    )
+                    .map((cls) => {
+                      const fee = cls.newAdmissionFee ?? cls.admissionFee ?? 0;
+                      return (
+                        <div
+                          key={cls.id}
+                          className="p-3 rounded-xl border border-outline-variant/25 bg-surface-container-low/70 space-y-1"
+                        >
+                          <div className="font-bold text-on-surface truncate">{cls.name}</div>
+                          <div className="text-[11px] text-on-surface-variant">
+                            {cls.screeningMethod === 'written_exam'
+                              ? 'Written Test'
+                              : cls.screeningMethod === 'lottery'
+                              ? 'Digital Lottery'
+                              : 'Direct Intake'}
+                          </div>
+                          <div className="font-mono font-bold tabular-nums text-primary-container">
+                            {fee > 0 ? `৳${fee.toLocaleString()}` : '৳0'}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPortalMode('re-admission')}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary-container text-on-primary text-xs font-bold cursor-pointer"
+                >
+                  <UserCheck className="w-4 h-4" />
+                  Promoted Student Re-Admission
+                </button>
+                <Link
+                  href="/notices"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/30 text-on-surface text-xs font-bold"
+                >
+                  View Admission Circulars
+                </Link>
+              </div>
+            </div>
+          ) : !cmsConfig.isAdmissionOpen ? (
             <div className="rounded-3xl bg-white border border-outline-variant/25 p-10 text-center space-y-4">
               <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto">
                 <CalendarX2 className="w-7 h-7" />
@@ -465,7 +561,11 @@ function AdmissionsContent() {
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
                   {effectiveClasses.map((cls) => {
-                    const isOpen = cls.openForNewAdmission !== false;
+                    const isOpen =
+                      intakeAnn?.status === 'Open' && intakeAnn.openNewClasses.length > 0
+                        ? intakeAnn.openNewClasses.includes(cls.name) &&
+                          cls.openForNewAdmission !== false
+                        : cls.openForNewAdmission !== false;
                     const fee = cls.newAdmissionFee ?? cls.admissionFee ?? 0;
                     return (
                       <div
@@ -502,7 +602,16 @@ function AdmissionsContent() {
               <StudentSchemaAdmissionForm
                 mode="new"
                 actor="public"
-                academicClasses={effectiveClasses}
+                academicClasses={effectiveClasses.map((c) =>
+                  intakeAnn?.status === 'Open' && intakeAnn.openNewClasses.length > 0
+                    ? {
+                        ...c,
+                        openForNewAdmission:
+                          intakeAnn.openNewClasses.includes(c.name) &&
+                          c.openForNewAdmission !== false,
+                      }
+                    : c
+                )}
                 subjects={subjects}
                 instituteRules={instituteRules}
                 admissionFormConfig={admissionFormConfig}

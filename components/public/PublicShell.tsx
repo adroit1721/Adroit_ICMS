@@ -621,7 +621,7 @@ export default function PublicShell({ children, activePath = '/' }: PublicShellP
 
                 const renderAnnouncementBadges = () => (
                   <div className="flex flex-wrap items-center gap-2 min-h-[28px]">
-                    {cmsConfig.isAdmissionOpen && (
+                    {cmsConfig.isAdmissionOpen ? (
                       <Link
                         href="/admissions"
                         className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-800 font-label-sm text-[11px] sm:text-xs font-semibold border border-emerald-500/25 hover:bg-emerald-500/20 transition-colors"
@@ -629,7 +629,14 @@ export default function PublicShell({ children, activePath = '/' }: PublicShellP
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                         Admission Open
                       </Link>
-                    )}
+                    ) : state.admissionFormConfig?.intakeAnnouncement?.status === 'Announced' ? (
+                      <Link
+                        href="/admissions"
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 text-amber-900 font-label-sm text-[11px] sm:text-xs font-semibold border border-amber-500/25 hover:bg-amber-500/20 transition-colors"
+                      >
+                        Intake Announced · {state.admissionFormConfig.intakeAnnouncement.targetAcademicYear}
+                      </Link>
+                    ) : null}
 
                     {cmsConfig.isResultsPublished && (
                       <button

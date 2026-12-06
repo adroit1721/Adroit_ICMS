@@ -123,9 +123,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const targetClassObj = classes.find(
-      (c) => c.name === cleanStu.reAdmissionState?.targetClassName
-    );
+    const targetYr = cleanStu.reAdmissionState.targetAcademicYear;
+    const targetClsName = cleanStu.reAdmissionState.targetClassName;
+    const targetClassObj =
+      classes.find(
+        (c) =>
+          c.name === targetClsName &&
+          (c.activeCycle === targetYr || c.intakeYear === targetYr)
+      ) || classes.find((c) => c.name === targetClsName);
     const intake = resolveClassIntakeFees(targetClassObj, 're-admission', settings.instituteRules);
 
     let existingApplication: AdmissionApplication | null = null;

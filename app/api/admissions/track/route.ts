@@ -134,7 +134,7 @@ export async function POST(req: NextRequest) {
           applicantName: app.applicantName,
           grade: app.grade,
           group: app.group,
-          appliedDate: app.appliedDate,
+          appliedTime: app.appliedTime,
           targetAcademicYear: app.targetAcademicYear,
           status: app.status,
           paymentSummary: {

@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import {
   AcademicClass,
   AcademicGroup,
+  AdmissionIntakeAnnouncement,
   Exam,
   InstituteRules,
   MarkEntry,
@@ -35,11 +36,17 @@ interface StudentPromoteModalProps {
   subjects: Subject[];
   markEntries: MarkEntry[];
   instituteRules: InstituteRules;
+  intakeAnnouncement?: AdmissionIntakeAnnouncement;
   onPromoted: (
     promotedCount: number,
     targetClass: string,
     promotedIds: string[],
-    requireReAdmission?: boolean
+    requireReAdmission?: boolean,
+    admissionWindowInfo?: {
+      opened?: boolean;
+      title?: string;
+      classes?: string[];
+    }
   ) => void;
   onClose: () => void;
 }
@@ -71,6 +78,7 @@ export default function StudentPromoteModal({
   subjects,
   markEntries,
   instituteRules,
+  intakeAnnouncement,
   onPromoted,
   onClose,
 }: StudentPromoteModalProps) {
@@ -91,6 +99,7 @@ export default function StudentPromoteModal({
     incrementAcademicYearLabel(defaultSourceYear)
   );
   const [requireReAdmission, setRequireReAdmission] = useState<boolean>(true);
+  const [openAdmissionWindow, setOpenAdmissionWindow] = useState<boolean>(true);
 
   const [promotionKind, setPromotionKind] = useState<'simple' | 'result'>('result');
   const [simpleRollStrategy, setSimpleRollStrategy] = useState<'direct' | 'keep-roll'>('direct');
@@ -337,6 +346,7 @@ export default function StudentPromoteModal({
           sourceAcademicYear: sourceAcademicYear.trim(),
           targetAcademicYear: targetAcademicYear.trim(),
           requireReAdmission,
+          openAdmissionWindow,
           targetClass,
           targetSection,
           targetGroup:
@@ -361,7 +371,12 @@ export default function StudentPromoteModal({
         data.promotedCount || includedRows.length,
         targetClass,
         includedRows.map((r) => r.student.id),
-        requireReAdmission
+        requireReAdmission,
+        {
+          opened: Boolean(data.admissionWindowOpened),
+          title: data.openedIntakeTitle,
+          classes: data.openedNewClasses,
+        }
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Promotion failed');
@@ -491,6 +506,48 @@ export default function StudentPromoteModal({
                   </div>
                 </button>
               </div>
+            </div>
+
+            {/* Intake & Admission Window Auto-Open Trigger */}
+            <div className="lg:col-span-12 pt-2.5 border-t border-outline-variant/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <label className="inline-flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={openAdmissionWindow}
+                  onChange={(e) => setOpenAdmissionWindow(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-primary-container"
+                />
+                <span>
+                  <span className="font-bold text-on-surface block">
+                    Open Admission &amp; Re-admission Window on Promotion Trigger ({targetAcademicYear})
+                  </span>
+                  <span className="text-[11px] text-on-surface-variant block">
+                    {intakeAnnouncement?.status === 'Announced'
+                      ? `Announced intake ready: "${intakeAnnouncement.title}" (${intakeAnnouncement.openNewClasses.length > 0 ? intakeAnnouncement.openNewClasses.join(', ') : 'All Classes'}) — triggering promotion opens public admission automatically.`
+                      : intakeAnnouncement?.status === 'Open'
+                      ? `Intake "${intakeAnnouncement.title}" is already Open. Promotion will also ensure Re-admission stays active for ${targetClass}.`
+                      : `Opens Re-admission for ${targetClass} (${targetAcademicYear}). Any announced New Intake for ${targetAcademicYear} opens automatically when this runs.`}
+                  </span>
+                </span>
+              </label>
+
+              {intakeAnnouncement && (
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border shrink-0 ${
+                    intakeAnnouncement.status === 'Announced'
+                      ? 'bg-amber-50 text-amber-900 border-amber-200'
+                      : intakeAnnouncement.status === 'Open'
+                      ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                      : 'bg-surface-container text-on-surface-variant border-outline-variant/30'
+                  }`}
+                >
+                  {intakeAnnouncement.status === 'Announced'
+                    ? `Announced · Waiting (${intakeAnnouncement.targetAcademicYear})`
+                    : intakeAnnouncement.status === 'Open'
+                    ? `Window Live (${intakeAnnouncement.targetAcademicYear})`
+                    : 'Intake Closed'}
+                </span>
+              )}
             </div>
           </div>
 

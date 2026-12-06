@@ -45,6 +45,7 @@ import {
   AdminUserAccount,
   AdmissionApplication,
   AdmissionFormConfig,
+  AdmissionIntakeAnnouncement,
   CMSConfig,
   ClassRoutineDay,
   Exam,
@@ -994,6 +995,182 @@ export async function POST(req: NextRequest) {
         );
         const syncVersion = await bumpSyncVersion(db, 'admissions');
         return NextResponse.json({ ok: true, syncVersion });
+      }
+
+      case 'announceAdmissionIntake': {
+        const currentSettings = await ensureSettingsDoc(db);
+        const targetAcademicYear = String(
+          payload.targetAcademicYear ||
+            currentSettings.instituteRules.activeAcademicYear ||
+            new Date().getFullYear()
+        ).trim();
+        const title =
+          String(payload.title || '').trim() ||
+          `Academic Session ${targetAcademicYear} — Admission & Re-Admission Intake`;
+        const noticeText = String(payload.noticeText || '').trim();
+        const applicationDeadline = String(payload.applicationDeadline || '').trim();
+        const openNewClasses = Array.isArray(payload.openNewClasses)
+          ? (payload.openNewClasses as unknown[]).map((x) => String(x).trim()).filter(Boolean)
+          : [];
+        const openReAdmissionOnPromotion = payload.openReAdmissionOnPromotion !== false;
+        const autoOpenOnPromotion = payload.autoOpenOnPromotion !== false;
+        const openImmediately = Boolean(payload.openImmediately);
+        const publishNotice = Boolean(payload.publishNotice);
+        const nowIso = new Date().toISOString();
+
+        const existingAnn = currentSettings.admissionFormConfig?.intakeAnnouncement;
+        const nextAnn: AdmissionIntakeAnnouncement = {
+          id: existingAnn?.id || `intake-${Date.now().toString(36)}`,
+          targetAcademicYear,
+          title,
+          ...(noticeText ? { noticeText } : {}),
+          ...(applicationDeadline ? { applicationDeadline } : {}),
+          status: openImmediately ? 'Open' : 'Announced',
+          openNewClasses,
+          openReAdmissionOnPromotion,
+          autoOpenOnPromotion,
+          announcedAt: nowIso,
+          ...(openImmediately ? { openedAt: nowIso } : {}),
+        };
+
+        const nextFormCfg: AdmissionFormConfig = {
+          ...currentSettings.admissionFormConfig,
+          intakeAnnouncement: nextAnn,
+        };
+        const nextCms: CMSConfig = {
+          ...currentSettings.cmsConfig,
+          isAdmissionOpen: openImmediately,
+        };
+
+        await settingsCol.updateOne(
+          { _id: 'primary' },
+          {
+            $set: {
+              admissionFormConfig: nextFormCfg,
+              cmsConfig: nextCms,
+              updatedAt: nowIso,
+            },
+          }
+        );
+
+        // Pre-configure which classes accept New Admission for this intake
+        if (openNewClasses.length > 0) {
+          const classesCol = db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES);
+          const allCls = await classesCol.find({}).toArray();
+          const yearCls = allCls.filter(
+            (c) =>
+              normalizeCycleKey(c.activeCycle) === normalizeCycleKey(targetAcademicYear) ||
+              normalizeCycleKey(c.intakeYear) === normalizeCycleKey(targetAcademicYear)
+          );
+          const scope = yearCls.length > 0 ? yearCls : allCls;
+          const openIds = scope.filter((c) => openNewClasses.includes(c.name)).map((c) => c.id);
+          const closeIds = scope.filter((c) => !openNewClasses.includes(c.name)).map((c) => c.id);
+          if (openIds.length > 0) {
+            await classesCol.updateMany(
+              { id: { $in: openIds } },
+              { $set: { openForNewAdmission: true, intakeYear: targetAcademicYear } }
+            );
+          }
+          if (closeIds.length > 0) {
+            await classesCol.updateMany(
+              { id: { $in: closeIds } },
+              { $set: { openForNewAdmission: false } }
+            );
+          }
+          await bumpSyncVersion(db, 'academics');
+        }
+
+        if (publishNotice) {
+          const classLabel =
+            openNewClasses.length > 0 ? openNewClasses.join(', ') : 'All Eligible Classes';
+          const statusLine = openImmediately
+            ? 'Online admission applications are now open.'
+            : 'Online admission window will open automatically when Annual Promotion is triggered.';
+          const noticeDoc: Notice = {
+            id: `not-intake-${Date.now().toString(36)}`,
+            title,
+            category: 'admissions',
+            publishDate: new Date().toLocaleDateString('en-US', {
+              month: 'short',
+              day: '2-digit',
+              year: 'numeric',
+            }),
+            badge: 'New',
+            description: `${noticeText ? `${noticeText} ` : ''}Intake Session: ${targetAcademicYear}. Eligible New Admission Classes: ${classLabel}.${applicationDeadline ? ` Deadline: ${applicationDeadline}.` : ''} ${statusLine}`,
+          };
+          await db.collection<Notice>(COLLECTIONS.NOTICES).insertOne(noticeDoc);
+          await bumpSyncVersion(db, 'notices');
+        }
+
+        await bumpSyncVersion(db, 'cms');
+        const syncVersion = await bumpSyncVersion(db, 'admissions');
+        return NextResponse.json({ ok: true, intakeAnnouncement: nextAnn, syncVersion });
+      }
+
+      case 'setAdmissionIntakeStatus': {
+        const currentSettings = await ensureSettingsDoc(db);
+        const targetStatus =
+          payload.status === 'Open' || payload.status === 'Closed' ? payload.status : 'Announced';
+        const nowIso = new Date().toISOString();
+        const existingAnn = currentSettings.admissionFormConfig?.intakeAnnouncement;
+        if (!existingAnn) {
+          return NextResponse.json(
+            { error: 'Announce an intake cycle before changing its window status.' },
+            { status: 400 }
+          );
+        }
+        const nextAnn: AdmissionIntakeAnnouncement = {
+          ...existingAnn,
+          status: targetStatus,
+          ...(targetStatus === 'Open' ? { openedAt: nowIso } : {}),
+          ...(targetStatus === 'Closed' ? { closedAt: nowIso } : {}),
+        };
+        const nextFormCfg: AdmissionFormConfig = {
+          ...currentSettings.admissionFormConfig,
+          intakeAnnouncement: nextAnn,
+        };
+        const nextCms: CMSConfig = {
+          ...currentSettings.cmsConfig,
+          isAdmissionOpen: targetStatus === 'Open',
+        };
+        await settingsCol.updateOne(
+          { _id: 'primary' },
+          {
+            $set: {
+              admissionFormConfig: nextFormCfg,
+              cmsConfig: nextCms,
+              updatedAt: nowIso,
+            },
+          }
+        );
+
+        if (targetStatus === 'Open' && existingAnn.openNewClasses.length > 0) {
+          const classesCol = db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES);
+          const allCls = await classesCol.find({}).toArray();
+          const yearCls = allCls.filter(
+            (c) =>
+              normalizeCycleKey(c.activeCycle) === normalizeCycleKey(existingAnn.targetAcademicYear) ||
+              normalizeCycleKey(c.intakeYear) === normalizeCycleKey(existingAnn.targetAcademicYear)
+          );
+          const scope = yearCls.length > 0 ? yearCls : allCls;
+          const openIds = scope
+            .filter((c) => existingAnn.openNewClasses.includes(c.name))
+            .map((c) => c.id);
+          const closeIds = scope
+            .filter((c) => !existingAnn.openNewClasses.includes(c.name))
+            .map((c) => c.id);
+          if (openIds.length > 0) {
+            await classesCol.updateMany({ id: { $in: openIds } }, { $set: { openForNewAdmission: true } });
+          }
+          if (closeIds.length > 0) {
+            await classesCol.updateMany({ id: { $in: closeIds } }, { $set: { openForNewAdmission: false } });
+          }
+          await bumpSyncVersion(db, 'academics');
+        }
+
+        await bumpSyncVersion(db, 'cms');
+        const syncVersion = await bumpSyncVersion(db, 'admissions');
+        return NextResponse.json({ ok: true, intakeAnnouncement: nextAnn, syncVersion });
       }
 
       case 'updateMfsConfig': {

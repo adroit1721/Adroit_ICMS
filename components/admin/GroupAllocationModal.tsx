@@ -11,7 +11,7 @@ import {
   Subject,
 } from '@/lib/types';
 import { getEffectiveSectionsForClassGroup } from '@/lib/academic-helpers';
-import { compileStudentExamRecord } from '@/lib/result-engine';
+import { compileStudentExamRecord } from '@/lib/grading-engine';
 import {
   AlertCircle,
   CheckCircle2,

@@ -521,6 +521,7 @@ export interface PromotionPayload {
   targetAcademicYear?: string;
   targetCycle?: string;
   requireReAdmission?: boolean;
+  openAdmissionWindow?: boolean;
   mode: 'merit' | 'keep-roll' | 'direct';
   examId?: string;
   examTitle?: string;
@@ -1326,11 +1327,29 @@ export interface AdmissionApplication {
   meritPublished?: boolean;
 }
 
+export interface AdmissionIntakeAnnouncement {
+  id: string;
+  targetAcademicYear: string;
+  title: string;
+  noticeText?: string;
+  status: 'Announced' | 'Open' | 'Closed';
+  openNewClasses: string[];
+  openReAdmissionOnPromotion: boolean;
+  autoOpenOnPromotion: boolean;
+  applicationDeadline?: string;
+  announcedAt: string;
+  openedAt?: string;
+  triggeredByPromotionAt?: string;
+  triggeredByPromotionClass?: string;
+  closedAt?: string;
+}
+
 export interface AdmissionFormConfig {
   heading: string;
   instructions: string;
   signatoryName: string;
   signatoryTitle: string;
+  intakeAnnouncement?: AdmissionIntakeAnnouncement;
   customFields: Array<{
     id: string;
     label: string;

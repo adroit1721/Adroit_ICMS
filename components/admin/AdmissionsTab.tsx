@@ -6,12 +6,15 @@ import {
   ArrowRight,
   Award,
   Banknote,
+  CalendarClock,
   CheckCircle2,
   CreditCard,
   Download,
   ExternalLink,
   FileText,
   GraduationCap,
+  Lock,
+  Megaphone,
   Plus,
   Printer,
   Receipt,
@@ -22,6 +25,7 @@ import {
   ShieldCheck,
   Sliders,
   Trash2,
+  Unlock,
   Upload,
   UserCheck,
   UserPlus,
@@ -101,6 +105,8 @@ function AdmissionsTabInner() {
     bulkImportAdmissions,
     admitApplicantToClass,
     updateAdmissionFormConfig,
+    announceAdmissionIntake,
+    setAdmissionIntakeStatus,
     updateClassIntakeConfig,
     verifyAdmissionPaymentAndFinalize,
     issueAdmissionAdmitCards,
@@ -181,6 +187,46 @@ function AdmissionsTabInner() {
     studentIdPrefix,
     activeAcademicYear
   );
+
+  // Intake Announcement & Promotion-Triggered Admission Window state
+  const currentIntakeAnn = admissionFormConfig.intakeAnnouncement;
+  const defaultNextIntakeYear = /^\d{4}$/.test(activeAcademicYear)
+    ? String(Number(activeAcademicYear) + 1)
+    : activeAcademicYear;
+  const uniqueClassNames = useMemo(
+    () => Array.from(new Set(academicClasses.map((c) => c.name))),
+    [academicClasses]
+  );
+  const [annTargetYear, setAnnTargetYear] = useState<string>(
+    currentIntakeAnn?.targetAcademicYear || defaultNextIntakeYear
+  );
+  const [annTitle, setAnnTitle] = useState<string>(
+    currentIntakeAnn?.title ||
+      `Academic Session ${currentIntakeAnn?.targetAcademicYear || defaultNextIntakeYear} — Admission & Re-Admission Intake`
+  );
+  const [annNoticeText, setAnnNoticeText] = useState<string>(
+    currentIntakeAnn?.noticeText ||
+      'New admission & promoted student re-admission intake schedule. Online applications unlock automatically when Annual Promotion is triggered.'
+  );
+  const [annDeadline, setAnnDeadline] = useState<string>(
+    currentIntakeAnn?.applicationDeadline || ''
+  );
+  const [annOpenClasses, setAnnOpenClasses] = useState<string[]>(
+    currentIntakeAnn?.openNewClasses?.length
+      ? currentIntakeAnn.openNewClasses
+      : academicClasses
+          .filter((c) => c.openForNewAdmission !== false)
+          .map((c) => c.name)
+          .filter((v, i, arr) => arr.indexOf(v) === i)
+  );
+  const [annAutoOpen, setAnnAutoOpen] = useState<boolean>(
+    currentIntakeAnn?.autoOpenOnPromotion ?? true
+  );
+  const [annOpenReAdm, setAnnOpenReAdm] = useState<boolean>(
+    currentIntakeAnn?.openReAdmissionOnPromotion ?? true
+  );
+  const [annPublishNotice, setAnnPublishNotice] = useState<boolean>(true);
+  const [annBusy, setAnnBusy] = useState<boolean>(false);
 
   // Written Exam & Merit List sub-tab state
   const defaultExamClass = useMemo(() => {
@@ -771,6 +817,114 @@ function AdmissionsTabInner() {
           <div className="text-[11px] text-on-surface-variant mt-0.5">
             {mfsCaps?.anyLiveGateway ? 'Live Gateway + Counter Ready' : 'Counter Cash & Manual TrxID Ready'}
           </div>
+        </div>
+      </div>
+
+      {/* Intake Announcement & Window Status Strip */}
+      <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 no-print">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-on-surface">
+            {currentIntakeAnn?.status === 'Announced' && !cmsConfig.isAdmissionOpen ? (
+              <CalendarClock className="w-4 h-4 text-amber-700 shrink-0" />
+            ) : cmsConfig.isAdmissionOpen || currentIntakeAnn?.status === 'Open' ? (
+              <Unlock className="w-4 h-4 text-emerald-700 shrink-0" />
+            ) : (
+              <Lock className="w-4 h-4 text-on-surface-variant shrink-0" />
+            )}
+            <span>
+              {currentIntakeAnn
+                ? currentIntakeAnn.title
+                : 'Admission Intake Window Control'}
+            </span>
+          </div>
+          <div className="text-[11px] text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span
+              className={`font-bold ${
+                currentIntakeAnn?.status === 'Announced' && !cmsConfig.isAdmissionOpen
+                  ? 'text-amber-800'
+                  : cmsConfig.isAdmissionOpen || currentIntakeAnn?.status === 'Open'
+                  ? 'text-emerald-800'
+                  : 'text-on-surface-variant'
+              }`}
+            >
+              {currentIntakeAnn?.status === 'Announced' && !cmsConfig.isAdmissionOpen
+                ? 'Announced · Waiting for Promotion Engine'
+                : cmsConfig.isAdmissionOpen || currentIntakeAnn?.status === 'Open'
+                ? 'Window Open (Live)'
+                : 'Window Closed / Paused'}
+            </span>
+            {currentIntakeAnn && (
+              <>
+                <span aria-hidden="true">&middot;</span>
+                <span className="font-mono tabular-nums">
+                  Intake {currentIntakeAnn.targetAcademicYear}
+                </span>
+                <span aria-hidden="true">&middot;</span>
+                <span>
+                  {currentIntakeAnn.openNewClasses.length > 0
+                    ? `${currentIntakeAnn.openNewClasses.length} class(es): ${currentIntakeAnn.openNewClasses.join(', ')}`
+                    : 'All classes'}
+                </span>
+                {currentIntakeAnn.triggeredByPromotionAt && (
+                  <>
+                    <span aria-hidden="true">&middot;</span>
+                    <span>
+                      Opened by Promotion ({currentIntakeAnn.triggeredByPromotionClass || 'Cohort'})
+                    </span>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {currentIntakeAnn && currentIntakeAnn.status !== 'Open' && (
+            <button
+              type="button"
+              disabled={annBusy}
+              onClick={async () => {
+                setAnnBusy(true);
+                const r = await setAdmissionIntakeStatus('Open');
+                setAnnBusy(false);
+                showToast(
+                  r.ok
+                    ? `Opened admission window for ${currentIntakeAnn.targetAcademicYear}.`
+                    : r.error || 'Failed to open window.'
+                );
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              Open Window Now
+            </button>
+          )}
+          {currentIntakeAnn && currentIntakeAnn.status === 'Open' && (
+            <button
+              type="button"
+              disabled={annBusy}
+              onClick={async () => {
+                setAnnBusy(true);
+                const r = await setAdmissionIntakeStatus('Closed');
+                setAnnBusy(false);
+                showToast(
+                  r.ok
+                    ? 'Closed current admission window.'
+                    : r.error || 'Failed to close window.'
+                );
+              }}
+              className="px-3 py-1.5 rounded-lg bg-surface-container hover:bg-surface-container-high border border-outline-variant/30 text-on-surface text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Close Window
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSubTab('intake')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/30 text-on-surface text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <Megaphone className="w-3.5 h-3.5 text-primary-container" />
+            {currentIntakeAnn ? 'Edit / Announce Intake' : 'Announce New Intake'}
+          </button>
         </div>
       </div>
 
@@ -1708,6 +1862,272 @@ function AdmissionsTabInner() {
       {/* SUB-TAB 3: CLASS INTAKE, FEES & MFS GATEWAY READINESS */}
       {subTab === 'intake' && (
         <div className="space-y-5 no-print">
+          {/* Announce New Intake & Promotion Window Trigger Panel */}
+          <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-outline-variant/20 pb-3.5">
+              <div>
+                <div className="flex items-center gap-2 font-bold text-sm text-on-surface">
+                  <Megaphone className="w-4 h-4 text-primary-container" />
+                  New Intake Announcement &amp; Promotion Engine Trigger
+                </div>
+                <p className="text-xs text-on-surface-variant mt-0.5">
+                  Announce an upcoming session intake now. When <strong>Wait for Promotion Engine</strong> is enabled, public New Admission stays queued as Announced and opens automatically the moment you trigger Promotion for that year.
+                </p>
+              </div>
+              {currentIntakeAnn && (
+                <div className="text-[11px] font-semibold text-on-surface-variant shrink-0">
+                  Current Status:{' '}
+                  <span
+                    className={
+                      currentIntakeAnn.status === 'Open'
+                        ? 'text-emerald-800 font-bold'
+                        : currentIntakeAnn.status === 'Announced'
+                        ? 'text-amber-800 font-bold'
+                        : 'text-on-surface font-bold'
+                    }
+                  >
+                    {currentIntakeAnn.status === 'Announced'
+                      ? 'Announced (Waiting for Promotion)'
+                      : currentIntakeAnn.status}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold text-on-surface-variant mb-1">
+                  Target Intake Year / Session *
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    list="intake-year-suggestions"
+                    value={annTargetYear}
+                    onChange={(e) => setAnnTargetYear(e.target.value)}
+                    placeholder="e.g. 2027"
+                    className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono font-bold tabular-nums"
+                  />
+                  <datalist id="intake-year-suggestions">
+                    <option value={defaultNextIntakeYear} />
+                    {sessionList.map((s) => (
+                      <option key={s.year} value={s.year} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-on-surface-variant mb-1">
+                  Intake Circular Title *
+                </label>
+                <input
+                  type="text"
+                  value={annTitle}
+                  onChange={(e) => setAnnTitle(e.target.value)}
+                  placeholder="e.g. Academic Session 2027 — Admission & Re-Admission Circular"
+                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-on-surface-variant mb-1">
+                  Application Deadline (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={annDeadline}
+                  onChange={(e) => setAnnDeadline(e.target.value)}
+                  placeholder="e.g. 25 December 2026"
+                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30"
+                />
+              </div>
+
+              <div className="sm:col-span-2 lg:col-span-4">
+                <label className="block font-semibold text-on-surface-variant mb-1">
+                  Circular Notice &amp; Instructions
+                </label>
+                <textarea
+                  rows={2}
+                  value={annNoticeText}
+                  onChange={(e) => setAnnNoticeText(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
+                />
+              </div>
+            </div>
+
+            {/* Eligible Classes for New Admission */}
+            <div className="space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-on-surface">
+                  Classes Open for New Admission in This Intake ({annOpenClasses.length} selected)
+                </span>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setAnnOpenClasses(uniqueClassNames)}
+                    className="font-semibold text-primary-container hover:underline cursor-pointer"
+                  >
+                    Select All
+                  </button>
+                  <span aria-hidden="true">&middot;</span>
+                  <button
+                    type="button"
+                    onClick={() => setAnnOpenClasses([])}
+                    className="font-semibold text-on-surface-variant hover:underline cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {uniqueClassNames.map((clsName) => {
+                  const active = annOpenClasses.includes(clsName);
+                  return (
+                    <button
+                      key={clsName}
+                      type="button"
+                      onClick={() =>
+                        setAnnOpenClasses((prev) =>
+                          prev.includes(clsName)
+                            ? prev.filter((x) => x !== clsName)
+                            : [...prev, clsName]
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-primary-container text-on-primary border-primary-container'
+                          : 'bg-surface-container-low text-on-surface-variant border-outline-variant/30 hover:text-on-surface'
+                      }`}
+                    >
+                      {clsName}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Workflow Trigger Options & Submit */}
+            <div className="pt-3 border-t border-outline-variant/20 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={annAutoOpen}
+                    onChange={(e) => setAnnAutoOpen(e.target.checked)}
+                    className="w-4 h-4 accent-primary-container"
+                  />
+                  <span className="font-semibold text-on-surface">
+                    Auto-open Public Admission Window when Promotion Engine promotes students to{' '}
+                    <span className="font-mono">{annTargetYear || defaultNextIntakeYear}</span>
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={annOpenReAdm}
+                    onChange={(e) => setAnnOpenReAdm(e.target.checked)}
+                    className="w-4 h-4 accent-primary-container"
+                  />
+                  <span className="text-on-surface-variant">
+                    Automatically enable Re-admission on promoted classes when Promotion runs
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={annPublishNotice}
+                    onChange={(e) => setAnnPublishNotice(e.target.checked)}
+                    className="w-4 h-4 accent-primary-container"
+                  />
+                  <span className="text-on-surface-variant">
+                    Publish official intake notice on Website Notice Board
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {currentIntakeAnn && currentIntakeAnn.status !== 'Announced' && (
+                  <button
+                    type="button"
+                    disabled={annBusy}
+                    onClick={async () => {
+                      setAnnBusy(true);
+                      const r = await setAdmissionIntakeStatus('Announced');
+                      setAnnBusy(false);
+                      showToast(
+                        r.ok
+                          ? 'Set intake back to Announced (waiting for Promotion Engine).'
+                          : r.error || 'Failed to update status.'
+                      );
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Hold for Promotion
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={annBusy || !annTargetYear.trim()}
+                  onClick={async () => {
+                    setAnnBusy(true);
+                    const r = await announceAdmissionIntake({
+                      targetAcademicYear: annTargetYear.trim(),
+                      title: annTitle.trim(),
+                      noticeText: annNoticeText.trim(),
+                      applicationDeadline: annDeadline.trim(),
+                      openNewClasses: annOpenClasses,
+                      openReAdmissionOnPromotion: annOpenReAdm,
+                      autoOpenOnPromotion: annAutoOpen,
+                      openImmediately: false,
+                      publishNotice: annPublishNotice,
+                    });
+                    setAnnBusy(false);
+                    showToast(
+                      r.ok
+                        ? `Announced ${annTargetYear} intake! Admission window will open automatically when Promotion runs.`
+                        : r.error || 'Failed to announce intake.'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-primary-container hover:bg-primary disabled:opacity-50 text-on-primary font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <Megaphone className="w-4 h-4" />
+                  Announce Intake (Wait for Promotion)
+                </button>
+
+                <button
+                  type="button"
+                  disabled={annBusy || !annTargetYear.trim()}
+                  onClick={async () => {
+                    setAnnBusy(true);
+                    const r = await announceAdmissionIntake({
+                      targetAcademicYear: annTargetYear.trim(),
+                      title: annTitle.trim(),
+                      noticeText: annNoticeText.trim(),
+                      applicationDeadline: annDeadline.trim(),
+                      openNewClasses: annOpenClasses,
+                      openReAdmissionOnPromotion: annOpenReAdm,
+                      autoOpenOnPromotion: annAutoOpen,
+                      openImmediately: true,
+                      publishNotice: annPublishNotice,
+                    });
+                    setAnnBusy(false);
+                    showToast(
+                      r.ok
+                        ? `Announced & opened ${annTargetYear} admission window immediately.`
+                        : r.error || 'Failed to open intake.'
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <Unlock className="w-4 h-4" />
+                  Announce &amp; Open Now
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* MFS & Auto-Billing Readiness Strip */}
           <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1">

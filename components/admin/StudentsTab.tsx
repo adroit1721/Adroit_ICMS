@@ -110,7 +110,7 @@ function StudentsTabInner() {
     rejectStudentUpdate,
     refreshFromServer,
   } = useERPStore();
-  const { students, subjects, academicClasses, cmsConfig, instituteRules, exams, markEntries } = state;
+  const { students, subjects, academicClasses, cmsConfig, instituteRules, admissionFormConfig, exams, markEntries } = state;
 
   const { showSchool, showCollege } = getWingVisibility(instituteRules);
   const visibleClasses = academicClasses.filter((c) =>
@@ -2170,7 +2170,8 @@ function StudentsTabInner() {
           subjects={subjects}
           markEntries={markEntries}
           instituteRules={instituteRules}
-          onPromoted={(count, targetCls, promotedIds, reqReAdmission) => {
+          intakeAnnouncement={admissionFormConfig?.intakeAnnouncement}
+          onPromoted={(count, targetCls, promotedIds, reqReAdmission, admissionWindowInfo) => {
             if (!reqReAdmission) {
               setQueriedStudents((prev) => prev.filter((s) => !promotedIds.includes(s.id)));
             }
@@ -2178,10 +2179,13 @@ function StudentsTabInner() {
             setShowPromoteModal(false);
             refreshFromServer();
             setQueryNonce((n) => n + 1);
+            const windowSuffix = admissionWindowInfo?.opened
+              ? ` Admission window automatically opened for "${admissionWindowInfo.title || 'New Intake'}".`
+              : '';
             showToast(
               reqReAdmission
-                ? `Queued ${count} promoted student(s) for Re-admission to ${targetCls}. Complete in Admissions Desk or Public Portal.`
-                : `Successfully promoted ${count} student(s) directly to ${targetCls}.`
+                ? `Queued ${count} promoted student(s) for Re-admission to ${targetCls}.${windowSuffix}`
+                : `Successfully promoted ${count} student(s) directly to ${targetCls}.${windowSuffix}`
             );
           }}
           onClose={() => setShowPromoteModal(false)}

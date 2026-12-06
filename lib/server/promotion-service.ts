@@ -4,6 +4,7 @@ import { StoredStudent, ensureSettingsDoc, sanitizeStudentOut } from './erp-repo
 import {
   AcademicClass,
   AcademicGroup,
+  AdmissionIntakeAnnouncement,
   PromotionHistoryRecord,
   PromotionMode,
   PromotionPayload,
@@ -33,6 +34,9 @@ export interface PromotionServiceResult {
   requireReAdmission?: boolean;
   sourceAcademicYear?: string;
   targetAcademicYear?: string;
+  admissionWindowOpened?: boolean;
+  openedIntakeTitle?: string;
+  openedNewClasses?: string[];
   students?: Student[];
   syncVersion?: number;
 }
@@ -291,6 +295,147 @@ export async function promoteStudentsBetweenAcademicYears(
     });
   }
 
+  // Trigger Admission & Re-Admission Window progression when Promotion Engine fires
+  const openAdmissionWindow = p.openAdmissionWindow !== false;
+  const classesCol = db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES);
+  const settingsCol = db.collection(COLLECTIONS.SETTINGS);
+
+  const allClassesForSync = await classesCol.find({}).toArray();
+  const targetCycleMatches = allClassesForSync.filter(
+    (c) =>
+      c.name === targetClass &&
+      (normalizeAcademicCycle(c.activeCycle) === normTargetCycle ||
+        normalizeAcademicCycle(c.intakeYear) === normTargetCycle)
+  );
+  const targetClassIdsToOpenReAdm = (
+    targetCycleMatches.length > 0
+      ? targetCycleMatches
+      : allClassesForSync.filter((c) => c.name === targetClass)
+  ).map((c) => c.id);
+
+  if ((requireReAdmission || openAdmissionWindow) && targetClassIdsToOpenReAdm.length > 0) {
+    await classesCol.updateMany(
+      { id: { $in: targetClassIdsToOpenReAdm } },
+      {
+        $set: {
+          openForReAdmission: true,
+          intakeYear: targetAcademicYear,
+        },
+      }
+    );
+    await bumpSyncVersion(db, 'academics');
+  }
+
+  // Ensure target academic year is listed in academicSessions
+  const existingSessions = settings.instituteRules.academicSessions || [];
+  const settingsSetPatch: Record<string, unknown> = {};
+  if (
+    targetAcademicYear &&
+    !existingSessions.some((s) => normalizeAcademicCycle(s.year) === normTargetCycle)
+  ) {
+    settingsSetPatch['instituteRules.academicSessions'] = [
+      ...existingSessions,
+      {
+        year: targetAcademicYear,
+        isCurrent: false,
+        status: 'upcoming' as const,
+        description: `Academic Year ${targetAcademicYear}`,
+      },
+    ];
+  }
+
+  let admissionWindowOpened = false;
+  let openedIntakeTitle: string | undefined;
+  let openedNewClasses: string[] | undefined;
+
+  const intakeAnn = settings.admissionFormConfig?.intakeAnnouncement;
+  const annYearNorm = normalizeAcademicCycle(intakeAnn?.targetAcademicYear);
+  const yearMatchesAnnouncement =
+    !annYearNorm || !normTargetCycle || annYearNorm === normTargetCycle;
+
+  if (
+    openAdmissionWindow &&
+    intakeAnn &&
+    intakeAnn.status === 'Announced' &&
+    intakeAnn.autoOpenOnPromotion !== false &&
+    yearMatchesAnnouncement
+  ) {
+    const nextAnn: AdmissionIntakeAnnouncement = {
+      ...intakeAnn,
+      status: 'Open',
+      openedAt: nowIso,
+      triggeredByPromotionAt: nowIso,
+      triggeredByPromotionClass: targetClass,
+    };
+
+    settingsSetPatch['admissionFormConfig.intakeAnnouncement'] = nextAnn;
+    settingsSetPatch['cmsConfig.isAdmissionOpen'] = true;
+
+    const announcedNewClassNames = Array.isArray(intakeAnn.openNewClasses)
+      ? intakeAnn.openNewClasses.map((n) => String(n).trim()).filter(Boolean)
+      : [];
+
+    if (announcedNewClassNames.length > 0) {
+      const targetYearClasses = allClassesForSync.filter(
+        (c) =>
+          normalizeAcademicCycle(c.activeCycle) === normTargetCycle ||
+          normalizeAcademicCycle(c.intakeYear) === normTargetCycle
+      );
+      const scopeClasses = targetYearClasses.length > 0 ? targetYearClasses : allClassesForSync;
+      const openIds = scopeClasses
+        .filter((c) => announcedNewClassNames.includes(c.name))
+        .map((c) => c.id);
+      const closeIds = scopeClasses
+        .filter((c) => !announcedNewClassNames.includes(c.name))
+        .map((c) => c.id);
+
+      if (openIds.length > 0) {
+        await classesCol.updateMany(
+          { id: { $in: openIds } },
+          { $set: { openForNewAdmission: true, intakeYear: targetAcademicYear } }
+        );
+      }
+      if (closeIds.length > 0) {
+        await classesCol.updateMany(
+          { id: { $in: closeIds } },
+          { $set: { openForNewAdmission: false } }
+        );
+      }
+    }
+
+    if (intakeAnn.openReAdmissionOnPromotion !== false) {
+      const targetYearReAdmClasses = allClassesForSync.filter(
+        (c) =>
+          normalizeAcademicCycle(c.activeCycle) === normTargetCycle ||
+          normalizeAcademicCycle(c.intakeYear) === normTargetCycle
+      );
+      const scopeReAdm =
+        targetYearReAdmClasses.length > 0 ? targetYearReAdmClasses : allClassesForSync;
+      const reAdmIds = scopeReAdm.map((c) => c.id);
+      if (reAdmIds.length > 0) {
+        await classesCol.updateMany(
+          { id: { $in: reAdmIds } },
+          { $set: { openForReAdmission: true } }
+        );
+      }
+    }
+
+    admissionWindowOpened = true;
+    openedIntakeTitle = nextAnn.title;
+    openedNewClasses = announcedNewClassNames;
+  }
+
+  if (Object.keys(settingsSetPatch).length > 0) {
+    settingsSetPatch.updatedAt = nowIso;
+    await settingsCol.updateOne({ _id: 'primary' as never }, { $set: settingsSetPatch });
+    await Promise.all([
+      bumpSyncVersion(db, 'admissions'),
+      bumpSyncVersion(db, 'cms'),
+      bumpSyncVersion(db, 'academics'),
+      bumpSyncVersion(db, 'rules'),
+    ]);
+  }
+
   const syncVersion = await bumpSyncVersion(db, 'students');
   return {
     ok: true,
@@ -299,6 +444,9 @@ export async function promoteStudentsBetweenAcademicYears(
     requireReAdmission,
     sourceAcademicYear,
     targetAcademicYear,
+    admissionWindowOpened,
+    openedIntakeTitle,
+    openedNewClasses,
     students: updatedStudents.map((s) => sanitizeStudentOut(s, 'admin')),
     syncVersion,
   };

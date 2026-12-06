@@ -1074,6 +1074,36 @@ const updateAdmissionFormConfig = (updates: Partial<AdmissionFormConfig>) => {
   void mutateServer('updateAdmissionFormConfig', { updates });
 };
 
+const announceAdmissionIntake = async (params: {
+  targetAcademicYear: string;
+  title: string;
+  noticeText?: string;
+  applicationDeadline?: string;
+  openNewClasses: string[];
+  openReAdmissionOnPromotion: boolean;
+  autoOpenOnPromotion: boolean;
+  openImmediately?: boolean;
+  publishNotice?: boolean;
+}): Promise<{ ok: boolean; error?: string }> => {
+  const res = await mutateServer('announceAdmissionIntake', params);
+  if (res.ok) {
+    await refreshFromServer();
+    return { ok: true };
+  }
+  return { ok: false, error: res.error || 'Failed to announce admission intake.' };
+};
+
+const setAdmissionIntakeStatus = async (
+  status: 'Announced' | 'Open' | 'Closed'
+): Promise<{ ok: boolean; error?: string }> => {
+  const res = await mutateServer('setAdmissionIntakeStatus', { status });
+  if (res.ok) {
+    await refreshFromServer();
+    return { ok: true };
+  }
+  return { ok: false, error: res.error || 'Failed to update intake status.' };
+};
+
 const updateClassIntakeConfig = async (
   id: string,
   updates: Partial<AcademicClass>
@@ -2253,6 +2283,8 @@ export function useERPStore() {
     deleteAdmissionApplication,
     admitApplicantToClass,
     updateAdmissionFormConfig,
+    announceAdmissionIntake,
+    setAdmissionIntakeStatus,
     updateClassIntakeConfig,
     verifyAdmissionPaymentAndFinalize,
     cloneSessionStructure,
