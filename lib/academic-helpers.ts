@@ -67,11 +67,14 @@ export function getInstituteAcademicSessions(rules?: InstituteRules | null): Aca
   for (const item of rawList) {
     const yr = String(item?.year || '').trim();
     if (!yr) continue;
+    const isCurrent = yr === activeYr || Boolean(item.isCurrent);
+    const isFuture = yr.localeCompare(activeYr, undefined, { numeric: true }) > 0;
+    const status = isCurrent ? 'active' : isFuture ? 'upcoming' : 'archived';
     byYear.set(yr, {
       ...item,
       year: yr,
-      isCurrent: yr === activeYr || Boolean(item.isCurrent),
-      status: item.status || (yr === activeYr ? 'active' : 'upcoming'),
+      isCurrent,
+      status,
     });
   }
 
