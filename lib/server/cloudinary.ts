@@ -153,6 +153,7 @@ export function collectCmsMediaIds(cms: Partial<CMSConfig>): Set<string> {
   };
   add(cms.crestPublicId, cms.crestUrl);
   add(cms.faviconPublicId, cms.faviconUrl);
+  add(cms.siteLoader?.mediaPublicId, cms.siteLoader?.mediaUrl);
   add(cms.principalPhotoPublicId, cms.principalPhotoUrl);
   for (const slide of cms.heroSlides || []) {
     add(slide.imagePublicId, slide.imageUrl);

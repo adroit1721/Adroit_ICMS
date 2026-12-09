@@ -4,10 +4,31 @@ import {
   CMSConfig,
   InstituteRules,
   MfsGatewayConfig,
+  SiteLoaderConfig,
   SmsGatewayConfig,
   Subject,
 } from './types';
 import { NCTB_BOARD_PRESETS } from './nctb-presets';
+
+export const DEFAULT_SITE_LOADER_CONFIG: SiteLoaderConfig = {
+  enabled: false,
+  mode: 'preset',
+  presetId: 'rajabari-layered',
+  mediaUrl: '',
+  mediaPublicId: '',
+  mediaKind: 'image',
+  mediaFileName: '',
+  customHtmlAssetVersion: '',
+  customHtmlFileName: '',
+  customHtmlRenderMode: 'sandbox',
+  customHtmlLayerCount: 0,
+  backgroundColor: '#ffffff',
+  maxWidthPx: 360,
+  durationMs: 3200,
+  frequency: 'session',
+  showSchoolName: false,
+  taglineText: '',
+};
 
 export const DEFAULT_CMS_CONFIG: CMSConfig = {
   schoolName: 'Institutional Portal',
@@ -17,6 +38,7 @@ export const DEFAULT_CMS_CONFIG: CMSConfig = {
   crestPublicId: '',
   faviconUrl: '',
   faviconPublicId: '',
+  siteLoader: { ...DEFAULT_SITE_LOADER_CONFIG },
   eiin: '',
   boardCode: '',
   address: '',

@@ -168,6 +168,55 @@ export interface NamedExamReportPreset {
   updatedAt: string;
 }
 
+export type SiteLoaderMode = 'preset' | 'custom-media' | 'custom-html';
+
+export type SiteLoaderPresetId = 'crest-pulse' | 'crest-orbit' | 'rajabari-layered';
+
+export type SiteLoaderMediaKind = 'image' | 'lottie';
+
+export type SiteLoaderFrequency = 'session' | 'always';
+
+export type SiteLoaderHtmlRenderMode = 'sandbox' | 'extracted-layers';
+
+export interface ExtractedLoaderLayer {
+  id: string;
+  className: string;
+  zIndex: number;
+  src: string;
+  alt?: string;
+  transformOrigin?: string;
+  animation?: string;
+  opacity?: string;
+  filter?: string;
+}
+
+export interface ExtractedLoaderPayload {
+  aspectRatio: string;
+  backgroundColor?: string;
+  keyframesCss: string;
+  layers: ExtractedLoaderLayer[];
+}
+
+export interface SiteLoaderConfig {
+  enabled: boolean;
+  mode: SiteLoaderMode;
+  presetId: SiteLoaderPresetId;
+  mediaUrl: string;
+  mediaPublicId?: string;
+  mediaKind?: SiteLoaderMediaKind;
+  mediaFileName?: string;
+  customHtmlAssetVersion?: string;
+  customHtmlFileName?: string;
+  customHtmlRenderMode?: SiteLoaderHtmlRenderMode;
+  customHtmlLayerCount?: number;
+  backgroundColor: string;
+  maxWidthPx: number;
+  durationMs: number;
+  frequency: SiteLoaderFrequency;
+  showSchoolName: boolean;
+  taglineText?: string;
+}
+
 export interface CMSConfig {
   schoolName: string;
   siteTitle?: string;
@@ -176,6 +225,7 @@ export interface CMSConfig {
   crestPublicId?: string;
   faviconUrl: string;
   faviconPublicId?: string;
+  siteLoader?: SiteLoaderConfig;
   eiin: string;
   boardCode: string;
   address: string;

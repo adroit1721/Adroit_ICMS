@@ -26,6 +26,15 @@ import {
   stripMongoDoc,
 } from '@/lib/server/erp-repository';
 import { invalidatePublicBrandingCache } from '@/lib/server/public-branding';
+import { DEFAULT_SITE_LOADER_CONFIG } from '@/lib/defaults';
+import type {
+  SiteLoaderConfig,
+  SiteLoaderFrequency,
+  SiteLoaderHtmlRenderMode,
+  SiteLoaderMediaKind,
+  SiteLoaderMode,
+  SiteLoaderPresetId,
+} from '@/lib/types';
 import {
   finalizeAdmissionOrReAdmission,
   generateBatchApplicationCodes,
@@ -660,12 +669,70 @@ export async function POST(req: NextRequest) {
       case 'updateCMSConfig': {
         const currentSettings = await ensureSettingsDoc(db);
         const updates = (payload.updates || {}) as Partial<CMSConfig>;
+        const rawLoader = updates.siteLoader ?? currentSettings.cmsConfig.siteLoader;
+        let sanitizedLoader: SiteLoaderConfig | undefined;
+        if (rawLoader && typeof rawLoader === 'object') {
+          const allowedModes: SiteLoaderMode[] = ['preset', 'custom-media', 'custom-html'];
+          const allowedPresets: SiteLoaderPresetId[] = [
+            'crest-pulse',
+            'crest-orbit',
+            'rajabari-layered',
+          ];
+          const allowedMediaKinds: SiteLoaderMediaKind[] = ['image', 'lottie'];
+          const allowedFreqs: SiteLoaderFrequency[] = ['session', 'always'];
+          const allowedHtmlModes: SiteLoaderHtmlRenderMode[] = ['sandbox', 'extracted-layers'];
+
+          const bgRaw = String(rawLoader.backgroundColor || '#ffffff').trim();
+          const backgroundColor = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(bgRaw)
+            ? bgRaw
+            : '#ffffff';
+
+          sanitizedLoader = {
+            ...DEFAULT_SITE_LOADER_CONFIG,
+            enabled: Boolean(rawLoader.enabled),
+            mode: allowedModes.includes(rawLoader.mode as SiteLoaderMode)
+              ? (rawLoader.mode as SiteLoaderMode)
+              : 'preset',
+            presetId: allowedPresets.includes(rawLoader.presetId as SiteLoaderPresetId)
+              ? (rawLoader.presetId as SiteLoaderPresetId)
+              : 'rajabari-layered',
+            mediaUrl: sanitizeSafeUrl(String(rawLoader.mediaUrl || '')),
+            mediaPublicId: String(rawLoader.mediaPublicId || '').slice(0, 180),
+            mediaKind: allowedMediaKinds.includes(rawLoader.mediaKind as SiteLoaderMediaKind)
+              ? (rawLoader.mediaKind as SiteLoaderMediaKind)
+              : 'image',
+            mediaFileName: String(rawLoader.mediaFileName || '').slice(0, 160),
+            customHtmlAssetVersion: String(rawLoader.customHtmlAssetVersion || '')
+              .replace(/[^a-zA-Z0-9_-]/g, '')
+              .slice(0, 32),
+            customHtmlFileName: String(rawLoader.customHtmlFileName || '').slice(0, 160),
+            customHtmlRenderMode: allowedHtmlModes.includes(
+              rawLoader.customHtmlRenderMode as SiteLoaderHtmlRenderMode
+            )
+              ? (rawLoader.customHtmlRenderMode as SiteLoaderHtmlRenderMode)
+              : 'sandbox',
+            customHtmlLayerCount: Math.max(
+              0,
+              Math.min(50, Math.round(Number(rawLoader.customHtmlLayerCount) || 0))
+            ),
+            backgroundColor,
+            maxWidthPx: Math.max(120, Math.min(720, Math.round(Number(rawLoader.maxWidthPx) || 360))),
+            durationMs: Math.max(500, Math.min(10000, Math.round(Number(rawLoader.durationMs) || 3200))),
+            frequency: allowedFreqs.includes(rawLoader.frequency as SiteLoaderFrequency)
+              ? (rawLoader.frequency as SiteLoaderFrequency)
+              : 'session',
+            showSchoolName: Boolean(rawLoader.showSchoolName),
+            taglineText: String(rawLoader.taglineText || '').trim().slice(0, 140),
+          };
+        }
+
         const nextCms: CMSConfig = {
           ...currentSettings.cmsConfig,
           ...updates,
           crestUrl: sanitizeSafeUrl(updates.crestUrl ?? currentSettings.cmsConfig.crestUrl),
           faviconUrl: sanitizeSafeUrl(updates.faviconUrl ?? currentSettings.cmsConfig.faviconUrl),
           principalPhotoUrl: sanitizeSafeUrl(updates.principalPhotoUrl ?? currentSettings.cmsConfig.principalPhotoUrl),
+          ...(sanitizedLoader ? { siteLoader: sanitizedLoader } : {}),
           ...(Array.isArray(updates.heroSlides)
             ? {
                 heroSlides: updates.heroSlides.map((s) => ({

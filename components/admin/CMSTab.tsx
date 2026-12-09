@@ -12,6 +12,7 @@ import {
   NavbarMenuItem,
 } from '@/lib/types';
 import MediaUploadInput from './MediaUploadInput';
+import SiteLoaderSettingsSection from './SiteLoaderSettingsSection';
 import { FOOTER_ICON_OPTIONS, NAV_ICON_OPTIONS, RenderCmsIcon } from '@/lib/cms-icons';
 import {
   LayoutTemplate,
@@ -519,6 +520,14 @@ function CMSTabInner() {
               />
             </div>
           </div>
+
+          <SiteLoaderSettingsSection
+            value={draft.siteLoader}
+            crestUrl={draft.crestUrl}
+            schoolName={draft.schoolName}
+            cloudinaryConfigured={dbStatus.cloudinaryConfigured}
+            onChange={(nextLoader) => commitDraft({ ...draft, siteLoader: nextLoader })}
+          />
 
           {/* Core Identity & Statutory Codes */}
           <div className="rounded-3xl bg-surface-container-lowest/90 border border-outline-variant/25 p-6 space-y-5">

@@ -1,4 +1,4 @@
-import { DEFAULT_CMS_CONFIG } from '@/lib/defaults';
+import { DEFAULT_CMS_CONFIG, DEFAULT_SITE_LOADER_CONFIG } from '@/lib/defaults';
 import { sanitizeDemoAssetUrl } from '@/lib/branding';
 import type { CMSConfig } from '@/lib/types';
 import { ensureSettingsDoc } from '@/lib/server/erp-repository';
@@ -15,11 +15,17 @@ export function invalidatePublicBrandingCache(): void {
 }
 
 export function sanitizePublicCmsConfig(raw?: Partial<CMSConfig> | null): CMSConfig {
+  const rawLoader = raw?.siteLoader;
   const merged: CMSConfig = {
     ...DEFAULT_CMS_CONFIG,
     ...(raw || {}),
     crestUrl: sanitizeDemoAssetUrl(raw?.crestUrl),
     faviconUrl: sanitizeDemoAssetUrl(raw?.faviconUrl),
+    siteLoader: {
+      ...DEFAULT_SITE_LOADER_CONFIG,
+      ...(rawLoader || {}),
+      mediaUrl: sanitizeDemoAssetUrl(rawLoader?.mediaUrl),
+    },
     cloudinaryCloudName: '',
     cloudinaryUploadPreset: '',
     stats: {
