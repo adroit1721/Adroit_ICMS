@@ -32,6 +32,9 @@ export async function POST(req: NextRequest) {
 
     const portal = body.portal === 'teacher' || body.portal === 'student' ? body.portal : 'admin';
     const password = typeof body.password === 'string' ? body.password : '';
+    const rememberMe = Boolean((raw as { rememberMe?: unknown }).rememberMe);
+    const maxAgeSeconds = rememberMe ? 30 * 60 * 24 * 60 : undefined; // 30 days if remembered
+
     if (!password) {
       return NextResponse.json({ error: 'Password is required.' }, { status: 400 });
     }
@@ -72,9 +75,9 @@ export async function POST(req: NextRequest) {
         username: user.username,
         role: user.role,
       };
-      const token = signSessionToken(sessionPayload);
+      const token = signSessionToken(sessionPayload, maxAgeSeconds);
       const res = NextResponse.json({ ok: true, session: sessionPayload });
-      attachSessionCookie(res, token);
+      attachSessionCookie(res, token, maxAgeSeconds);
       return res;
     }
 
@@ -128,9 +131,9 @@ export async function POST(req: NextRequest) {
         username: found.name,
         role: 'Teacher' as const,
       };
-      const token = signSessionToken(sessionPayload);
+      const token = signSessionToken(sessionPayload, maxAgeSeconds);
       const res = NextResponse.json({ ok: true, session: sessionPayload });
-      attachSessionCookie(res, token);
+      attachSessionCookie(res, token, maxAgeSeconds);
       return res;
     }
 

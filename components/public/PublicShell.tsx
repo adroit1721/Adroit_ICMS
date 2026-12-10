@@ -1118,11 +1118,21 @@ export default function PublicShell({ children, activePath = '/' }: PublicShellP
                           {availableExams.length === 0 ? (
                             <option value="">No published examinations available yet</option>
                           ) : (
-                            availableExams.map((ex) => (
-                              <option key={ex.id} value={ex.id}>
-                                {ex.title} ({ex.term} &bull; {ex.academicYear})
-                              </option>
-                            ))
+                            availableExams.map((ex) => {
+                              const cleanLabel = (() => {
+                                const t = (ex.title || '').replace(/^[•\-\s]+|[•\-\s]+$/g, '').trim();
+                                const yr = ex.academicYear || '';
+                                if (t) {
+                                  return yr && !t.includes(yr) ? `${t} (${yr})` : t;
+                                }
+                                return `${ex.term || 'Examination'} (${yr})`;
+                              })();
+                              return (
+                                <option key={ex.id} value={ex.id}>
+                                  {cleanLabel}
+                                </option>
+                              );
+                            })
                           )}
                         </select>
                       </div>

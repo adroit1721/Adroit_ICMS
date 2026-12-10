@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { UserRole } from '@/lib/store';
 
 export const SESSION_COOKIE_NAME = 'erp_session';
-const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
+export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 export type SessionPortalRole = UserRole | 'Student';
 
@@ -104,10 +104,13 @@ export function verifyPassword(plainPassword: string, storedHash?: string | null
   return crypto.timingSafeEqual(a, b);
 }
 
-export function signSessionToken(payload: Omit<VerifiedSession, 'exp'>): string {
+export function signSessionToken(
+  payload: Omit<VerifiedSession, 'exp'>,
+  maxAgeSeconds: number = SESSION_MAX_AGE_SECONDS
+): string {
   const session: VerifiedSession = {
     ...payload,
-    exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS,
+    exp: Math.floor(Date.now() / 1000) + maxAgeSeconds,
   };
   const encoded = Buffer.from(JSON.stringify(session), 'utf8').toString('base64url');
   const sig = crypto
@@ -158,10 +161,14 @@ export function getSessionFromRequest(req: NextRequest): VerifiedSession | null 
   return verifySessionToken(cookieVal);
 }
 
-export function attachSessionCookie(res: NextResponse, token: string): void {
+export function attachSessionCookie(
+  res: NextResponse,
+  token: string,
+  maxAgeSeconds: number = SESSION_MAX_AGE_SECONDS
+): void {
   res.headers.append(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}; HttpOnly; Secure; SameSite=None; Partitioned`
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`
   );
 }
 

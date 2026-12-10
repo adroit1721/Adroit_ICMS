@@ -1,12 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useERPStore } from '@/lib/store';
 import { resolveBrandCrestUrl } from '@/lib/branding';
 import { PWAInstallButton } from '@/components/common/PWAInstallButton';
 import BrandCrest from '@/components/common/BrandCrest';
+
+const REMEMBERED_TEACHER_KEY = 'erp_teacher_remembered_id_v1';
 
 export default function TeacherLoginPage() {
   const router = useRouter();
@@ -17,9 +19,23 @@ export default function TeacherLoginPage() {
 
   const [teacherIdentifier, setTeacherIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const saved = localStorage.getItem(REMEMBERED_TEACHER_KEY);
+      if (saved) {
+        setTeacherIdentifier(saved);
+        setRememberMe(true);
+      }
+    } catch {
+      // ignore storage access errors
+    }
+  }, []);
 
   const handleTeacherLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,6 +43,18 @@ export default function TeacherLoginPage() {
     setErrorMsg(null);
 
     try {
+      if (typeof window !== 'undefined') {
+        try {
+          if (rememberMe && teacherIdentifier.trim()) {
+            localStorage.setItem(REMEMBERED_TEACHER_KEY, teacherIdentifier.trim());
+          } else {
+            localStorage.removeItem(REMEMBERED_TEACHER_KEY);
+          }
+        } catch {
+          // ignore storage failure
+        }
+      }
+
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         credentials: 'include',
@@ -38,6 +66,7 @@ export default function TeacherLoginPage() {
           portal: 'teacher',
           identifier: teacherIdentifier.trim(),
           password,
+          rememberMe,
         }),
       });
       const rawText = await res.text();
@@ -110,6 +139,8 @@ export default function TeacherLoginPage() {
               <input
                 type="text"
                 required
+                name="username"
+                autoComplete="username"
                 value={teacherIdentifier}
                 onChange={(e) => {
                   setTeacherIdentifier(e.target.value);
@@ -132,6 +163,8 @@ export default function TeacherLoginPage() {
               <input
                 type={showPassword ? 'text' : 'password'}
                 required
+                name="password"
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
@@ -151,6 +184,18 @@ export default function TeacherLoginPage() {
                 </span>
               </button>
             </div>
+          </div>
+
+          <div className="flex items-center justify-between text-xs pt-0.5">
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                className="w-4 h-4 rounded text-secondary focus:ring-secondary border-outline-variant/50 cursor-pointer"
+              />
+              <span className="font-semibold text-on-surface-variant">Remember me on this device</span>
+            </label>
           </div>
 
           <button
@@ -176,19 +221,13 @@ export default function TeacherLoginPage() {
           />
         </div>
 
-        <div className="flex items-center justify-between pt-2 text-xs">
+        <div className="flex items-center justify-start pt-2 text-xs">
           <Link
             href="/"
             className="text-on-surface-variant hover:text-secondary transition-colors font-medium inline-flex items-center gap-1"
           >
             <span className="material-symbols-outlined text-[14px]">arrow_back</span>
             Public Home
-          </Link>
-          <Link
-            href="/student/login"
-            className="text-primary-container hover:underline font-semibold"
-          >
-            Student Login &rarr;
           </Link>
         </div>
       </div>
