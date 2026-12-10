@@ -1,4 +1,4 @@
-const CACHE_NAME = 'school-erp-shell-v5';
+const CACHE_NAME = 'school-erp-shell-v6';
 const STATIC_ASSETS = [
   '/pwa-192x192.png',
   '/pwa-512x512.png',
@@ -6,6 +6,7 @@ const STATIC_ASSETS = [
   '/apple-touch-icon.png',
   '/icon.svg',
   '/api/branding/crest',
+  '/assets/aistudio/rajabari_hat_exact_logo_loader_a9f06f80.html',
 ];
 
 const OFFLINE_HTML = `<!DOCTYPE html>
@@ -34,7 +35,10 @@ const OFFLINE_HTML = `<!DOCTYPE html>
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => undefined)
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => Promise.allSettled(STATIC_ASSETS.map((asset) => cache.add(asset))))
+      .catch(() => undefined)
   );
 });
 
@@ -56,11 +60,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Stale-while-revalidate specifically for the school crest proxy so branding never flickers or disappears
-  if (url.pathname === '/api/branding/crest') {
+  // Stale-while-revalidate for school crest & loader assets so branding/loader never flicker or stall
+  if (url.pathname === '/api/branding/crest' || url.pathname === '/api/branding/loader-asset') {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
-        const cached = await cache.match(request);
+        const cached = (await cache.match(request)) || (await cache.match(url.pathname));
         const networkPromise = fetch(request)
           .then((response) => {
             if (response && response.ok) {
@@ -75,7 +79,7 @@ self.addEventListener('fetch', (event) => {
           return cached;
         }
         const net = await networkPromise;
-        return net || caches.match('/api/branding/crest') || new Response('', { status: 503 });
+        return net || caches.match(url.pathname) || new Response('', { status: 503 });
       })
     );
     return;
@@ -106,18 +110,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first with timeout fallback for pages so transient blips or offline navigations recover gracefully
+  // Network-first with 4.5s timeout fallback for pages so slow mobile networks recover gracefully
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4500);
         try {
-          const networkResponse = await fetch(request);
+          const networkResponse = await fetch(request, { signal: controller.signal });
+          clearTimeout(timeoutId);
           if (networkResponse && networkResponse.ok) {
             const clone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
           }
           return networkResponse;
         } catch {
+          clearTimeout(timeoutId);
           const cached = await caches.match(request);
           if (cached) return cached;
           return new Response(OFFLINE_HTML, {

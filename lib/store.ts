@@ -161,6 +161,23 @@ let pendingMutationCount = 0;
 let mutationQueue: Promise<unknown> = Promise.resolve();
 let mountedHooksCount = 0;
 let syncTimer: ReturnType<typeof setInterval> | null = null;
+let globalSyncAreas: Record<string, string> = {};
+const TEACHER_SYNC_AREAS = [
+  'cms',
+  'settings',
+  'rules',
+  'notices',
+  'events',
+  'academics',
+  'subjects',
+  'routines',
+  'teachers',
+  'students',
+  'exams',
+  'mark_entries',
+  'markEntries',
+  'system',
+] as const;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {
@@ -194,6 +211,7 @@ function saveBrandingSnapshot(cms: CMSConfig) {
         crestUrl: cms.crestUrl,
         faviconUrl: cms.faviconUrl,
         headerLayout: cms.headerLayout,
+        siteLoader: cms.siteLoader,
       })
     );
   } catch {
@@ -411,13 +429,45 @@ async function checkSyncTick(): Promise<void> {
     const res = await fetch('/api/sync/version', { cache: 'no-store' });
     if (!res.ok) return;
     const data = await safeParseJsonResponse(res);
+    const nextAreas =
+      data.areas && typeof data.areas === 'object' && !Array.isArray(data.areas)
+        ? (data.areas as Record<string, string>)
+        : null;
+
     if (
       pendingMutationCount === 0 &&
       typeof data.version === 'number' &&
-      data.version >= 0 &&
-      data.version !== globalDbStatus.syncVersion
+      data.version >= 0
     ) {
+      if (data.version === globalDbStatus.syncVersion) {
+        if (nextAreas) {
+          globalSyncAreas = nextAreas;
+        }
+        return;
+      }
+
+      if (
+        globalSession?.portal === 'teacher' &&
+        nextAreas &&
+        Object.keys(globalSyncAreas).length > 0
+      ) {
+        const hasTeacherRelevantChange = TEACHER_SYNC_AREAS.some(
+          (area) => nextAreas[area] !== globalSyncAreas[area]
+        );
+        if (!hasTeacherRelevantChange) {
+          globalDbStatus = {
+            ...globalDbStatus,
+            syncVersion: data.version,
+          };
+          globalSyncAreas = nextAreas;
+          return;
+        }
+      }
+
       await refreshFromServer();
+      if (nextAreas) {
+        globalSyncAreas = nextAreas;
+      }
     }
   } catch {
     // Silent background poll failure
@@ -2167,6 +2217,12 @@ export function useERPStore() {
             ...snap,
             crestUrl: sanitizeDemoAssetUrl(snap.crestUrl ?? globalState.cmsConfig.crestUrl),
             faviconUrl: sanitizeDemoAssetUrl(snap.faviconUrl ?? globalState.cmsConfig.faviconUrl),
+            siteLoader: snap.siteLoader
+              ? {
+                  ...(globalState.cmsConfig.siteLoader || {}),
+                  ...snap.siteLoader,
+                }
+              : globalState.cmsConfig.siteLoader,
           },
         };
         listeners.forEach((l) => l());

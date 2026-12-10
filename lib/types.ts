@@ -215,6 +215,7 @@ export interface SiteLoaderConfig {
   frequency: SiteLoaderFrequency;
   showSchoolName: boolean;
   taglineText?: string;
+  enableOnTeacherPortal?: boolean;
 }
 
 export interface CMSConfig {

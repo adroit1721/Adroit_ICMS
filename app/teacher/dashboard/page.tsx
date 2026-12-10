@@ -1,9 +1,10 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { FileSpreadsheet, UploadCloud } from 'lucide-react';
+import { FileSpreadsheet, Loader2, UploadCloud } from 'lucide-react';
 import { useERPStore } from '@/lib/store';
 import { AcademicGroup, GenderType, MarkEntry, ShiftType, Teacher } from '@/lib/types';
 import { evaluateSubjectResult } from '@/lib/grading-engine';
@@ -23,15 +24,24 @@ import {
   subjectAppliesToStudent,
 } from '@/lib/academic-helpers';
 import { normalizeTeacherCategory } from '@/lib/teacher-helpers';
-import {
-  downloadSubjectMarksExcelTemplate,
-  ExcelMarkPreviewRow,
-  parseAndValidateSubjectMarksExcel,
-} from '@/lib/excel-marks';
-import ImageCropUpload from '@/components/admin/ImageCropUpload';
-import ExcelMarkImportModal from '@/components/admin/ExcelMarkImportModal';
+import type { ExcelMarkPreviewRow } from '@/lib/excel-marks';
 import { resolveBrandCrestUrl } from '@/lib/branding';
+import BrandCrest from '@/components/common/BrandCrest';
 import { PWAInstallButton } from '@/components/common/PWAInstallButton';
+
+const ImageCropUpload = dynamic(() => import('@/components/admin/ImageCropUpload'), {
+  ssr: false,
+  loading: () => (
+    <div className="h-36 rounded-2xl border border-outline-variant/20 bg-surface-container-low/40 animate-pulse flex items-center justify-center text-[11px] font-semibold text-on-surface-variant">
+      Loading photo studio...
+    </div>
+  ),
+});
+
+const ExcelMarkImportModal = dynamic(
+  () => import('@/components/admin/ExcelMarkImportModal'),
+  { ssr: false }
+);
 
 type TeacherPortalTab = 'marks' | 'routine' | 'notices' | 'profile';
 
@@ -479,9 +489,26 @@ export default function TeacherDashboardPage() {
 
   if (!isHydrated) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center p-8 text-center">
-        <div className="text-xs font-semibold text-on-surface-variant">
-          Verifying faculty session...
+      <div className="min-h-screen bg-background flex items-center justify-center p-6 text-center">
+        <div className="max-w-xs w-full rounded-3xl bg-white border border-outline-variant/25 shadow-sm p-7 flex flex-col items-center gap-3.5">
+          <div className="w-16 h-16 rounded-2xl bg-surface-container-low flex items-center justify-center p-2 border border-outline-variant/15 animate-pulse">
+            <BrandCrest
+              crestUrl={cmsConfig.crestUrl}
+              schoolName={cmsConfig.schoolName}
+              className="w-full h-full object-contain"
+              fallbackClassName="w-10 h-10 rounded-xl bg-secondary/10 text-secondary flex items-center justify-center"
+              fallbackIconClassName="w-5 h-5"
+            />
+          </div>
+          <div className="space-y-1">
+            <p className="text-xs font-extrabold text-on-surface line-clamp-1">
+              {cmsConfig.schoolName?.trim() || 'Teacher Portal'}
+            </p>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-on-surface-variant">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-secondary" />
+              <span>Preparing faculty workspace...</span>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -916,6 +943,7 @@ export default function TeacherDashboardPage() {
     e.target.value = '';
     if (!file || !currentExam || !currentSubject || isEditingDisabled) return;
     try {
+      const { parseAndValidateSubjectMarksExcel } = await import('@/lib/excel-marks');
       const parsed = await parseAndValidateSubjectMarksExcel({
         file,
         exam: currentExam,
@@ -1423,21 +1451,27 @@ export default function TeacherDashboardPage() {
                         />
                         <button
                           type="button"
-                          onClick={() =>
-                            downloadSubjectMarksExcelTemplate({
-                              exam: currentExam,
-                              subject: currentSubject,
-                              students: visibleStudents,
-                              existingMarks: markEntries,
-                              className: assignedClassInfo.className,
-                              sectionName:
-                                effectiveTeacherSection === 'ALL'
-                                  ? assignedClassInfo.sectionName === 'Common'
-                                    ? 'All_Sections'
-                                    : assignedClassInfo.sectionName
-                                  : effectiveTeacherSection,
-                            })
-                          }
+                          onClick={async () => {
+                            try {
+                              const { downloadSubjectMarksExcelTemplate } = await import('@/lib/excel-marks');
+                              await downloadSubjectMarksExcelTemplate({
+                                exam: currentExam,
+                                subject: currentSubject,
+                                students: visibleStudents,
+                                existingMarks: markEntries,
+                                className: assignedClassInfo.className,
+                                sectionName:
+                                  effectiveTeacherSection === 'ALL'
+                                    ? assignedClassInfo.sectionName === 'Common'
+                                      ? 'All_Sections'
+                                      : assignedClassInfo.sectionName
+                                    : effectiveTeacherSection,
+                              });
+                            } catch {
+                              setFeedback('Could not generate Excel template. Please try again.');
+                              setTimeout(() => setFeedback(null), 3000);
+                            }
+                          }}
                           className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold text-xs cursor-pointer inline-flex items-center gap-1.5"
                         >
                           <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -1988,20 +2022,22 @@ export default function TeacherDashboardPage() {
                         </div>
                       </>
                     )}
-                    <ExcelMarkImportModal
-                      isOpen={excelModalOpen}
-                      fileName={excelFileName}
-                      subjectName={currentSubject.name}
-                      subjectCode={currentSubject.code}
-                      ctEnabled={ctActive}
-                      cqEnabled={cqActive}
-                      mcqEnabled={mcqActive}
-                      pracEnabled={pracActive}
-                      customHeadLabels={activeCustomHeads.map((c) => ({ id: c.id, label: c.label }))}
-                      rows={excelPreviewRows}
-                      onClose={() => setExcelModalOpen(false)}
-                      onConfirmImport={handleConfirmTeacherExcelImport}
-                    />
+                    {excelModalOpen && (
+                      <ExcelMarkImportModal
+                        isOpen={excelModalOpen}
+                        fileName={excelFileName}
+                        subjectName={currentSubject.name}
+                        subjectCode={currentSubject.code}
+                        ctEnabled={ctActive}
+                        cqEnabled={cqActive}
+                        mcqEnabled={mcqActive}
+                        pracEnabled={pracActive}
+                        customHeadLabels={activeCustomHeads.map((c) => ({ id: c.id, label: c.label }))}
+                        rows={excelPreviewRows}
+                        onClose={() => setExcelModalOpen(false)}
+                        onConfirmImport={handleConfirmTeacherExcelImport}
+                      />
+                    )}
                   </>
                 );
               })()

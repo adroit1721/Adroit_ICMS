@@ -169,12 +169,17 @@ export async function bumpSyncVersion(db: Db, area: string): Promise<number> {
   return res?.version ?? 1;
 }
 
-export async function getSyncMeta(db: Db): Promise<{ version: number; updatedAt: string }> {
+export async function getSyncMeta(
+  db: Db
+): Promise<{ version: number; updatedAt: string; areas: Record<string, string> }> {
   const doc = await db
-    .collection<{ _id: string; version?: number; updatedAt?: string }>(COLLECTIONS.SYNC_META)
+    .collection<{ _id: string; version?: number; updatedAt?: string; areas?: Record<string, string> }>(
+      COLLECTIONS.SYNC_META
+    )
     .findOne({ _id: 'global' });
   return {
     version: doc?.version ?? 0,
     updatedAt: doc?.updatedAt ?? new Date(0).toISOString(),
+    areas: doc?.areas || {},
   };
 }

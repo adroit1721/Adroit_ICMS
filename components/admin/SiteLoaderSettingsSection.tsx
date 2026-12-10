@@ -882,17 +882,31 @@ export default function SiteLoaderSettingsSection({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-outline-variant/15">
-            <label className="flex items-center gap-2.5 pt-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={config.showSchoolName}
-                onChange={(e) => updateConfig({ showSchoolName: e.target.checked })}
-                className="w-4 h-4 accent-primary-container rounded cursor-pointer"
-              />
-              <span className="text-xs font-semibold text-on-surface">
-                Show School Name below logo
-              </span>
-            </label>
+            <div className="space-y-2 pt-2">
+              <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.showSchoolName}
+                  onChange={(e) => updateConfig({ showSchoolName: e.target.checked })}
+                  className="w-4 h-4 accent-primary-container rounded cursor-pointer"
+                />
+                <span className="text-xs font-semibold text-on-surface">
+                  Show School Name below logo
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={config.enableOnTeacherPortal !== false}
+                  onChange={(e) => updateConfig({ enableOnTeacherPortal: e.target.checked })}
+                  className="w-4 h-4 accent-primary-container rounded cursor-pointer"
+                />
+                <span className="text-xs font-semibold text-on-surface">
+                  Also show loader in Teacher Portal App
+                </span>
+              </label>
+            </div>
 
             <div>
               <label className="block text-[11px] font-semibold text-on-surface-variant uppercase tracking-wider mb-1">

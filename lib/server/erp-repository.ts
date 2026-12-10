@@ -199,7 +199,7 @@ export function sanitizeStudentOut(
       religionGroup: clean.religionGroup,
       batchCycle: clean.batchCycle,
       status: clean.status,
-      avatarUrl: clean.avatarUrl || '',
+      avatarUrl: clean.avatarUrl && !clean.avatarUrl.startsWith('data:') ? clean.avatarUrl : '',
       phone: '',
       address: '',
       registrationNumber: clean.registrationNumber || '',
@@ -350,10 +350,31 @@ export async function buildBootstrapPayload(db: Db, session: VerifiedSession | n
     adminUsers = rawAdmins.map((u) => sanitizeAdminUserOut(u));
     publishedResults = rawPubResults.map((r) => stripMongoDoc(r as unknown as Record<string, unknown>) as unknown as ExamResultRecord);
   } else if (teacherAuth && session) {
+    const assignedClassNames = new Set<string>();
+    const assignedSubjectIds = new Set<string>();
+    for (const exam of rawExams) {
+      for (const assignment of exam.examinerAssignments || []) {
+        if (assignment.teacherId === session.userId) {
+          if (assignment.className) assignedClassNames.add(assignment.className);
+          if (assignment.subjectId) assignedSubjectIds.add(assignment.subjectId);
+        }
+      }
+    }
+
     const [rawTeachers, rawStudents, rawMarks] = await Promise.all([
       db.collection<StoredTeacher>(COLLECTIONS.TEACHERS).find({}).toArray(),
-      db.collection<StoredStudent>(COLLECTIONS.STUDENTS).find({}).toArray(),
-      db.collection<MarkEntry>(COLLECTIONS.MARK_ENTRIES).find({}).toArray(),
+      assignedClassNames.size > 0
+        ? db
+            .collection<StoredStudent>(COLLECTIONS.STUDENTS)
+            .find({ className: { $in: Array.from(assignedClassNames) } })
+            .toArray()
+        : Promise.resolve([] as StoredStudent[]),
+      assignedSubjectIds.size > 0
+        ? db
+            .collection<MarkEntry>(COLLECTIONS.MARK_ENTRIES)
+            .find({ subjectId: { $in: Array.from(assignedSubjectIds) } })
+            .toArray()
+        : Promise.resolve([] as MarkEntry[]),
     ]);
 
     teachers = rawTeachers.map((t) => sanitizeTeacherOut(t, t.id === session.userId ? 'self' : 'public'));

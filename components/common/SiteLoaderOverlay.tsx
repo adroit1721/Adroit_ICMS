@@ -8,10 +8,10 @@ import { useERPStore } from '@/lib/store';
 import { DEFAULT_SITE_LOADER_CONFIG } from '@/lib/defaults';
 import SiteLoaderStage from './SiteLoaderStage';
 
-const EXCLUDED_PORTAL_PREFIXES = ['/custom/admin', '/student', '/teacher'];
+const ALWAYS_EXCLUDED_PORTAL_PREFIXES = ['/custom/admin', '/student'];
 
-function buildSessionKey(versionTag: string): string {
-  return `erp_site_loader_seen_${versionTag}`;
+function buildSessionKey(scope: 'public' | 'teacher', versionTag: string): string {
+  return `erp_${scope}_loader_seen_${versionTag}`;
 }
 
 function subscribeReducedMotion(cb: () => void): () => void {
@@ -32,7 +32,7 @@ function subscribeNoop(): () => void {
 
 export default function SiteLoaderOverlay() {
   const pathname = usePathname() || '/';
-  const { state } = useERPStore();
+  const { state, isHydrated } = useERPStore();
   const { cmsConfig } = state;
 
   const config = useMemo(
@@ -43,7 +43,12 @@ export default function SiteLoaderOverlay() {
     [cmsConfig.siteLoader]
   );
 
-  const isPortalRoute = EXCLUDED_PORTAL_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  const isTeacherRoute = pathname.startsWith('/teacher');
+  const isTeacherDashboard = pathname.startsWith('/teacher/dashboard');
+  const isExcludedRoute =
+    ALWAYS_EXCLUDED_PORTAL_PREFIXES.some((prefix) => pathname.startsWith(prefix)) ||
+    (isTeacherRoute && config.enableOnTeacherPortal === false);
+
   const hasPlayableSource =
     config.mode === 'preset' ||
     (config.mode === 'custom-media' && Boolean(config.mediaUrl?.trim())) ||
@@ -55,7 +60,7 @@ export default function SiteLoaderOverlay() {
       : config.mode === 'custom-media'
       ? config.mediaUrl
       : config.customHtmlAssetVersion || 'custom';
-  const sessionKey = buildSessionKey(versionTag);
+  const sessionKey = buildSessionKey(isTeacherRoute ? 'teacher' : 'public', versionTag);
 
   const isClientHydrated = useSyncExternalStore(
     subscribeNoop,
@@ -83,16 +88,22 @@ export default function SiteLoaderOverlay() {
   );
 
   const [dismissed, setDismissed] = useState(false);
+  const [minTimerElapsed, setMinTimerElapsed] = useState(false);
+  const [failsafeElapsed, setFailsafeElapsed] = useState(false);
 
-  const shouldDisplay =
+  const shouldShowIntro =
     isClientHydrated &&
-    !isPortalRoute &&
+    !isExcludedRoute &&
     config.enabled &&
     hasPlayableSource &&
     !dismissed &&
     !(config.frequency === 'session' && alreadySeenSession);
 
-  const handleDismiss = useCallback(() => {
+  // On Teacher Dashboard, hold splash screen during initial hydration until BOTH timer completes and data is hydrated (capped by failsafe)
+  const waitingForTeacherHydration = isTeacherDashboard && !isHydrated && !failsafeElapsed;
+  const shouldDisplay = shouldShowIntro && (!minTimerElapsed || waitingForTeacherHydration);
+
+  const markSeenInSession = useCallback(() => {
     try {
       if (config.frequency === 'session') {
         window.sessionStorage.setItem(sessionKey, '1');
@@ -100,26 +111,60 @@ export default function SiteLoaderOverlay() {
     } catch {
       // Ignore storage access restriction errors
     }
-    setDismissed(true);
   }, [config.frequency, sessionKey]);
 
+  const handleDismiss = useCallback(() => {
+    markSeenInSession();
+    setDismissed(true);
+  }, [markSeenInSession]);
+
   useEffect(() => {
-    if (!shouldDisplay) return;
+    if (!shouldShowIntro) return;
     const rawMs = Math.max(500, Math.min(10000, Number(config.durationMs) || 3200));
     const effectiveMs = prefersReducedMotion ? Math.min(rawMs, 650) : rawMs;
-    const timer = window.setTimeout(() => {
-      try {
-        if (config.frequency === 'session') {
-          window.sessionStorage.setItem(sessionKey, '1');
-        }
-      } catch {
-        // Ignore storage errors
+
+    const minTimer = window.setTimeout(() => {
+      setMinTimerElapsed(true);
+      if (!isTeacherDashboard) {
+        markSeenInSession();
+        setDismissed(true);
       }
-      setDismissed(true);
     }, effectiveMs);
 
-    return () => window.clearTimeout(timer);
-  }, [shouldDisplay, config.durationMs, config.frequency, sessionKey, prefersReducedMotion]);
+    const failsafeTimer = isTeacherDashboard
+      ? window.setTimeout(() => {
+          setFailsafeElapsed(true);
+        }, 9000)
+      : null;
+
+    return () => {
+      window.clearTimeout(minTimer);
+      if (failsafeTimer) window.clearTimeout(failsafeTimer);
+    };
+  }, [
+    shouldShowIntro,
+    config.durationMs,
+    prefersReducedMotion,
+    isTeacherDashboard,
+    markSeenInSession,
+  ]);
+
+  useEffect(() => {
+    if (!shouldShowIntro || !isTeacherDashboard || !minTimerElapsed) return;
+    if (!isHydrated && !failsafeElapsed) return;
+    const finishTimer = window.setTimeout(() => {
+      markSeenInSession();
+      setDismissed(true);
+    }, 0);
+    return () => window.clearTimeout(finishTimer);
+  }, [
+    shouldShowIntro,
+    isTeacherDashboard,
+    minTimerElapsed,
+    isHydrated,
+    failsafeElapsed,
+    markSeenInSession,
+  ]);
 
   return (
     <AnimatePresence>

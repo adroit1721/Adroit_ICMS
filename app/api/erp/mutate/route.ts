@@ -723,6 +723,7 @@ export async function POST(req: NextRequest) {
               : 'session',
             showSchoolName: Boolean(rawLoader.showSchoolName),
             taglineText: String(rawLoader.taglineText || '').trim().slice(0, 140),
+            enableOnTeacherPortal: rawLoader.enableOnTeacherPortal !== false,
           };
         }
 

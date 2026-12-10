@@ -28,6 +28,7 @@ export const DEFAULT_SITE_LOADER_CONFIG: SiteLoaderConfig = {
   frequency: 'session',
   showSchoolName: false,
   taglineText: '',
+  enableOnTeacherPortal: true,
 };
 
 export const DEFAULT_CMS_CONFIG: CMSConfig = {
