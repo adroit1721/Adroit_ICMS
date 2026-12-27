@@ -8,6 +8,7 @@ import {
   isAdminSession,
   sanitizeMongoInput,
 } from '@/lib/server/security';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import {
   dispatchAdmissionPaymentSms,
   finalizeAdmissionOrReAdmission,
@@ -49,6 +50,15 @@ export async function POST(req: NextRequest) {
     const p = sanitizeMongoInput(raw) as Record<string, unknown>;
     const session = getSessionFromRequest(req);
     const isAdmin = isAdminSession(session);
+    if (!isAdmin) {
+      const rl = checkRateLimit(`adm-submit:${getClientIp(req)}`, 10, 15 * 60_000);
+      if (!rl.allowed) {
+        return rateLimitResponse(
+          rl.retryAfterSeconds,
+          `Too many admission submissions from this network. Please retry in ${rl.retryAfterSeconds}s.`
+        );
+      }
+    }
     const db = await getDb();
 
     const applicationType: 'new' | 're-admission' =

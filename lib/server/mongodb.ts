@@ -17,6 +17,8 @@ export const COLLECTIONS = {
   NOTICES: 'notices',
   EVENTS: 'events',
   SMS_LOGS: 'sms_logs',
+  ATTENDANCE_RECORDS: 'attendance_records',
+  AUDIT_LOGS: 'audit_logs',
   SYNC_META: 'sync_meta',
 } as const;
 
@@ -116,22 +118,46 @@ async function ensureIndexes(db: Db): Promise<void> {
         db.collection(COLLECTIONS.STUDENTS).createIndex({ systemId: 1 }, { unique: true }),
         db.collection(COLLECTIONS.STUDENTS).createIndex({ registrationNumber: 1 }, { sparse: true }),
         db.collection(COLLECTIONS.STUDENTS).createIndex({ status: 1, className: 1, sectionName: 1, rollNumber: 1 }),
+        db.collection(COLLECTIONS.STUDENTS).createIndex({ batchCycle: 1, className: 1, status: 1 }),
         db.collection(COLLECTIONS.ADMISSIONS).createIndex({ id: 1 }, { unique: true }),
         db.collection(COLLECTIONS.ADMISSIONS).createIndex({ applicationCode: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.ADMISSIONS).createIndex({ status: 1, appliedTime: -1 }),
+        db.collection(COLLECTIONS.ADMISSIONS).createIndex({ targetAcademicYear: 1, grade: 1 }),
         db.collection(COLLECTIONS.EXAMS).createIndex({ id: 1 }, { unique: true }),
         db.collection(COLLECTIONS.MARK_ENTRIES).createIndex({ id: 1 }, { unique: true }),
         db
           .collection(COLLECTIONS.MARK_ENTRIES)
           .createIndex({ examId: 1, studentId: 1, subjectId: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.MARK_ENTRIES).createIndex({ examId: 1, subjectId: 1 }),
+        db.collection(COLLECTIONS.MARK_ENTRIES).createIndex({ studentId: 1 }),
         db
           .collection(COLLECTIONS.PUBLISHED_RESULTS)
           .createIndex({ examId: 1, studentId: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.PUBLISHED_RESULTS).createIndex({ studentId: 1, examId: 1 }),
         db.collection(COLLECTIONS.PUBLISHED_RESULTS).createIndex({ systemId: 1 }),
         db.collection(COLLECTIONS.INVOICES).createIndex({ id: 1 }, { unique: true }),
         db.collection(COLLECTIONS.INVOICES).createIndex({ invoiceNo: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.INVOICES).createIndex({ studentId: 1, month: 1 }),
+        db.collection(COLLECTIONS.INVOICES).createIndex({ status: 1, paymentDate: -1 }),
+        db.collection(COLLECTIONS.INVOICES).createIndex({ transactionId: 1 }, { sparse: true }),
+        db.collection(COLLECTIONS.INVOICES).createIndex({ applicationId: 1 }, { sparse: true }),
         db.collection(COLLECTIONS.NOTICES).createIndex({ id: 1 }, { unique: true }),
         db.collection(COLLECTIONS.EVENTS).createIndex({ id: 1 }, { unique: true }),
         db.collection(COLLECTIONS.SMS_LOGS).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.SMS_LOGS).createIndex({ sentAt: -1 }),
+        db.collection(COLLECTIONS.ATTENDANCE_RECORDS).createIndex({ id: 1 }, { unique: true }),
+        db
+          .collection(COLLECTIONS.ATTENDANCE_RECORDS)
+          .createIndex(
+            { date: 1, className: 1, group: 1, sectionName: 1, shift: 1 },
+            { unique: true }
+          ),
+        db.collection(COLLECTIONS.ATTENDANCE_RECORDS).createIndex({ className: 1, date: -1 }),
+        db.collection(COLLECTIONS.ATTENDANCE_RECORDS).createIndex({ date: -1 }),
+        db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ timestamp: -1 }),
+        db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ actorId: 1, timestamp: -1 }),
+        db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ action: 1, timestamp: -1 }),
       ]);
     })().catch((err) => {
       globalThis.__mongoIndexesPromise = undefined;

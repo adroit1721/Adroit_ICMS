@@ -9,6 +9,8 @@ import {
   verifyPassword,
 } from '@/lib/server/security';
 import { StoredAdminUser, StoredStudent, StoredTeacher } from '@/lib/server/erp-repository';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { writeAuditLog } from '@/lib/server/audit-log';
 
 export async function POST(req: NextRequest) {
   if (!assertTrustedOrigin(req)) {
@@ -17,6 +19,10 @@ export async function POST(req: NextRequest) {
   const session = getSessionFromRequest(req);
   if (!session) {
     return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  }
+  const rl = checkRateLimit(`change-pw:${getClientIp(req)}:${session.userId}`, 8, 15 * 60_000);
+  if (!rl.allowed) {
+    return rateLimitResponse(rl.retryAfterSeconds);
   }
 
   try {
@@ -56,6 +62,14 @@ export async function POST(req: NextRequest) {
         }
       );
       await bumpSyncVersion(db, 'students');
+      await writeAuditLog(db, {
+        req,
+        session,
+        action: 'auth.password_changed',
+        targetType: 'student',
+        targetId: stu.id,
+        summary: `Student "${stu.fullName}" changed portal password`,
+      });
       return NextResponse.json({ ok: true });
     }
 
@@ -77,6 +91,14 @@ export async function POST(req: NextRequest) {
         }
       );
       await bumpSyncVersion(db, 'teachers');
+      await writeAuditLog(db, {
+        req,
+        session,
+        action: 'auth.password_changed',
+        targetType: 'teacher',
+        targetId: teacher.id,
+        summary: `Teacher "${teacher.name}" changed portal password`,
+      });
       return NextResponse.json({ ok: true });
     }
 
@@ -90,6 +112,14 @@ export async function POST(req: NextRequest) {
       { $set: { passwordHash: hashPassword(newPassword), password: '', updatedAt: now } }
     );
     await bumpSyncVersion(db, 'admin_users');
+    await writeAuditLog(db, {
+      req,
+      session,
+      action: 'auth.password_changed',
+      targetType: 'admin_user',
+      targetId: adm.id,
+      summary: `${adm.role} "${adm.username}" changed account password`,
+    });
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(

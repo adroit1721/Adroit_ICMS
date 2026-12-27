@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { COLLECTIONS, getDb } from '@/lib/server/mongodb';
 import { StoredStudent } from '@/lib/server/erp-repository';
-import { assertTrustedOrigin, getSessionFromRequest, isAdminSession } from '@/lib/server/security';
+import { assertTrustedOrigin, getSessionFromRequest, hasAdminRole } from '@/lib/server/security';
 import { Exam, StudentInvoice } from '@/lib/types';
 
 export interface StudentRemovalAuditEntry {
@@ -20,13 +20,15 @@ export interface StudentRemovalAuditEntry {
 }
 
 export async function POST(req: NextRequest) {
-  const originErr = assertTrustedOrigin(req);
-  if (originErr) {
-    return NextResponse.json({ error: originErr }, { status: 403 });
+  if (!assertTrustedOrigin(req)) {
+    return NextResponse.json({ error: 'Untrusted request origin' }, { status: 403 });
   }
   const session = getSessionFromRequest(req);
-  if (!isAdminSession(session)) {
-    return NextResponse.json({ error: 'Admin authentication required.' }, { status: 401 });
+  if (!hasAdminRole(session, ['Admin', 'Institute Manager'])) {
+    return NextResponse.json(
+      { error: 'Admin or Institute Manager authorization required.' },
+      { status: 403 }
+    );
   }
 
   try {

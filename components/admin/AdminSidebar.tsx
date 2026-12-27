@@ -11,6 +11,7 @@ export type AdminTab =
   | 'cms'
   | 'academics'
   | 'students'
+  | 'attendance'
   | 'teachers'
   | 'examinations'
   | 'documents'
@@ -52,6 +53,7 @@ export default function AdminSidebar({
     { id: 'cms', label: 'Website CMS', icon: 'web' },
     { id: 'academics', label: 'Institute', icon: 'account_tree' },
     { id: 'students', label: 'Student Management', icon: 'group' },
+    { id: 'attendance', label: 'Daily Attendance', icon: 'fact_check' },
     { id: 'teachers', label: 'Teachers & staff', icon: 'badge' },
     {
       id: 'admissions',
@@ -60,7 +62,7 @@ export default function AdminSidebar({
       badge: pendingAdmissions > 0 ? `${pendingAdmissions}` : undefined,
     },
     { id: 'examinations', label: 'Examination', icon: 'assignment_turned_in' },
-    { id: 'documents', label: 'Document Studio', icon: 'print', badge: '7 Docs' },
+    { id: 'documents', label: 'Document Studio', icon: 'print', badge: '10 Docs' },
     { id: 'billing', label: 'Billing & MFS API', icon: 'payments' },
     { id: 'sms', label: 'SMS Management', icon: 'sms' },
     { id: 'system', label: 'Settings & Users', icon: 'manage_accounts' },

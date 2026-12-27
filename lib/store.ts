@@ -178,6 +178,36 @@ const TEACHER_SYNC_AREAS = [
   'markEntries',
   'system',
 ] as const;
+const STUDENT_SYNC_AREAS = [
+  'cms',
+  'settings',
+  'rules',
+  'notices',
+  'events',
+  'academics',
+  'subjects',
+  'routines',
+  'students',
+  'exams',
+  'mark_entries',
+  'markEntries',
+  'published_results',
+  'invoices',
+  'system',
+] as const;
+const PUBLIC_SYNC_AREAS = [
+  'cms',
+  'settings',
+  'rules',
+  'notices',
+  'events',
+  'academics',
+  'subjects',
+  'routines',
+  'teachers',
+  'exams',
+  'system',
+] as const;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {
@@ -446,21 +476,27 @@ async function checkSyncTick(): Promise<void> {
         return;
       }
 
-      if (
-        globalSession?.portal === 'teacher' &&
-        nextAreas &&
-        Object.keys(globalSyncAreas).length > 0
-      ) {
-        const hasTeacherRelevantChange = TEACHER_SYNC_AREAS.some(
-          (area) => nextAreas[area] !== globalSyncAreas[area]
-        );
-        if (!hasTeacherRelevantChange) {
-          globalDbStatus = {
-            ...globalDbStatus,
-            syncVersion: data.version,
-          };
-          globalSyncAreas = nextAreas;
-          return;
+      if (nextAreas && Object.keys(globalSyncAreas).length > 0) {
+        const watchedAreas =
+          globalSession?.portal === 'teacher'
+            ? TEACHER_SYNC_AREAS
+            : globalSession?.portal === 'student'
+            ? STUDENT_SYNC_AREAS
+            : !globalSession
+            ? PUBLIC_SYNC_AREAS
+            : null;
+        if (watchedAreas) {
+          const hasRelevantChange = watchedAreas.some(
+            (area) => nextAreas[area] !== globalSyncAreas[area]
+          );
+          if (!hasRelevantChange) {
+            globalDbStatus = {
+              ...globalDbStatus,
+              syncVersion: data.version,
+            };
+            globalSyncAreas = nextAreas;
+            return;
+          }
         }
       }
 
@@ -1348,12 +1384,27 @@ const recordFeePayment = (params: {
 }): StudentInvoice | null => {
   const stu = globalState.students.find((s) => s.id === params.studentId);
   if (!stu) return null;
+  const isAdmin = globalSession?.portal === 'admin';
   const today = new Date().toISOString().split('T')[0];
+  const nowIso = new Date().toISOString();
   let resultInv: StudentInvoice | null = null;
 
   if (params.invoiceId) {
     globalState.invoices = globalState.invoices.map((inv) => {
       if (inv.id === params.invoiceId) {
+        if (!isAdmin) {
+          if (inv.status === 'Paid') return inv;
+          resultInv = {
+            ...inv,
+            status: 'Pending Verification',
+            paymentMethod: params.method,
+            transactionId: params.transactionId,
+            submittedAmount: params.amount,
+            submittedAt: nowIso,
+            paymentDate: today,
+          };
+          return resultInv;
+        }
         const nextPaid = Math.min(inv.totalPayable, (inv.paidAmount || 0) + params.amount);
         resultInv = {
           ...inv,
@@ -1362,29 +1413,51 @@ const recordFeePayment = (params: {
           paymentMethod: params.method,
           transactionId: params.transactionId,
           paymentDate: today,
+          verifiedAt: nowIso,
         };
         return resultInv;
       }
       return inv;
     });
   } else {
-    resultInv = {
-      id: `inv-${uidSuffix()}`,
-      invoiceNo: getNextInvoiceNumber(),
-      studentId: stu.id,
-      studentName: stu.fullName,
-      rollNumber: stu.rollNumber,
-      className: stu.className,
-      sectionName: stu.sectionName,
-      month: params.month,
-      academicYear: resolveClassCycle(stu.className),
-      totalPayable: params.amount,
-      paidAmount: params.amount,
-      status: 'Paid',
-      paymentMethod: params.method,
-      transactionId: params.transactionId,
-      paymentDate: today,
-    };
+    resultInv = isAdmin
+      ? {
+          id: `inv-${uidSuffix()}`,
+          invoiceNo: getNextInvoiceNumber(),
+          studentId: stu.id,
+          studentName: stu.fullName,
+          rollNumber: stu.rollNumber,
+          className: stu.className,
+          sectionName: stu.sectionName,
+          month: params.month,
+          academicYear: resolveClassCycle(stu.className),
+          totalPayable: params.amount,
+          paidAmount: params.amount,
+          status: 'Paid',
+          paymentMethod: params.method,
+          transactionId: params.transactionId,
+          paymentDate: today,
+          verifiedAt: nowIso,
+        }
+      : {
+          id: `inv-${uidSuffix()}`,
+          invoiceNo: getNextInvoiceNumber(),
+          studentId: stu.id,
+          studentName: stu.fullName,
+          rollNumber: stu.rollNumber,
+          className: stu.className,
+          sectionName: stu.sectionName,
+          month: params.month,
+          academicYear: resolveClassCycle(stu.className),
+          totalPayable: params.amount,
+          paidAmount: 0,
+          status: 'Pending Verification',
+          paymentMethod: params.method,
+          transactionId: params.transactionId,
+          submittedAmount: params.amount,
+          submittedAt: nowIso,
+          paymentDate: today,
+        };
     globalState.invoices = [resultInv, ...globalState.invoices];
   }
   notify();
@@ -2132,7 +2205,7 @@ const sendSmsBroadcast = (recipientGroup: string, recipientCount: number, messag
     recipientCount,
     message,
     sentAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
-    status: 'Delivered',
+    status: 'Queued',
   };
   globalState.smsLogs = [newLog, ...globalState.smsLogs];
   notify();

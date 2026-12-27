@@ -16,6 +16,7 @@ import DocumentsTab from '@/components/admin/DocumentsTab';
 import BillingTab from '@/components/admin/BillingTab';
 import SmsTab from '@/components/admin/SmsTab';
 import SystemTab from '@/components/admin/SystemTab';
+import DailyAttendancePanel from '@/components/common/DailyAttendancePanel';
 
 export default function CustomAdminPage() {
   const router = useRouter();
@@ -98,6 +99,7 @@ export default function CustomAdminPage() {
           {activeTab === 'cms' && <CMSTab />}
           {activeTab === 'academics' && <AcademicsSetupTab />}
           {activeTab === 'students' && <StudentsTab />}
+          {activeTab === 'attendance' && <DailyAttendancePanel mode="admin" />}
           {activeTab === 'teachers' && <TeachersTab />}
           {activeTab === 'admissions' && <AdmissionsTab />}
           {activeTab === 'examinations' && <ExaminationsTab />}

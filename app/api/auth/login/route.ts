@@ -9,6 +9,8 @@ import {
   verifyPassword,
 } from '@/lib/server/security';
 import { StoredAdminUser, StoredStudent, StoredTeacher } from '@/lib/server/erp-repository';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { writeAuditLog } from '@/lib/server/audit-log';
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -39,6 +41,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Password is required.' }, { status: 400 });
     }
 
+    const clientIp = getClientIp(req);
+    const ipLimit = checkRateLimit(`login-ip:${clientIp}`, 25, 15 * 60_000);
+    if (!ipLimit.allowed) {
+      return rateLimitResponse(
+        ipLimit.retryAfterSeconds,
+        `Too many sign-in attempts from this network. Please wait ${ipLimit.retryAfterSeconds}s.`
+      );
+    }
+
+    const attemptIdentifier = String(
+      body.username || body.identifier || body.email || 'unknown'
+    )
+      .trim()
+      .toLowerCase();
+    const acctLimit = checkRateLimit(`login:${portal}:${clientIp}:${attemptIdentifier}`, 10, 15 * 60_000);
+    if (!acctLimit.allowed) {
+      return rateLimitResponse(
+        acctLimit.retryAfterSeconds,
+        `Too many failed attempts for this account. Please wait ${acctLimit.retryAfterSeconds}s.`
+      );
+    }
+
     const db = await getDb();
 
     if (portal === 'admin') {
@@ -53,11 +77,27 @@ export async function POST(req: NextRequest) {
       });
 
       if (!user || !user.active) {
+        await writeAuditLog(db, {
+          req,
+          action: 'auth.login_failed',
+          targetType: 'admin_user',
+          targetId: username,
+          summary: `Failed admin login attempt for "${username}" (unknown or inactive)`,
+          actorOverride: { portal: 'admin', id: username, name: username, role: 'Admin' },
+        });
         return NextResponse.json({ error: 'Invalid credentials or inactive account.' }, { status: 401 });
       }
 
       const storedHash = user.passwordHash || user.password;
       if (!verifyPassword(password, storedHash)) {
+        await writeAuditLog(db, {
+          req,
+          action: 'auth.login_failed',
+          targetType: 'admin_user',
+          targetId: user.id,
+          summary: `Failed admin login attempt for "${user.username}" (invalid password)`,
+          actorOverride: { portal: 'admin', id: user.id, name: user.username, role: user.role },
+        });
         return NextResponse.json({ error: 'Invalid User ID or Password.' }, { status: 401 });
       }
 
@@ -75,6 +115,15 @@ export async function POST(req: NextRequest) {
         username: user.username,
         role: user.role,
       };
+      await writeAuditLog(db, {
+        req,
+        action: 'auth.login_success',
+        targetType: 'admin_user',
+        targetId: user.id,
+        summary: `${user.role} "${user.username}" signed in`,
+        actorOverride: { portal: 'admin', id: user.id, name: user.username, role: user.role },
+        metadata: { rememberMe },
+      });
       const token = signSessionToken(sessionPayload, maxAgeSeconds);
       const res = NextResponse.json({ ok: true, session: sessionPayload });
       attachSessionCookie(res, token, maxAgeSeconds);
@@ -131,6 +180,15 @@ export async function POST(req: NextRequest) {
         username: found.name,
         role: 'Teacher' as const,
       };
+      await writeAuditLog(db, {
+        req,
+        action: 'auth.login_success',
+        targetType: 'teacher',
+        targetId: found.id,
+        summary: `Teacher "${found.name}" signed in`,
+        actorOverride: { portal: 'teacher', id: found.id, name: found.name, role: 'Teacher' },
+        metadata: { rememberMe },
+      });
       const token = signSessionToken(sessionPayload, maxAgeSeconds);
       const res = NextResponse.json({ ok: true, session: sessionPayload });
       attachSessionCookie(res, token, maxAgeSeconds);
@@ -186,6 +244,14 @@ export async function POST(req: NextRequest) {
       username: found.fullName,
       role: 'Student' as const,
     };
+    await writeAuditLog(db, {
+      req,
+      action: 'auth.login_success',
+      targetType: 'student',
+      targetId: found.id,
+      summary: `Student "${found.fullName}" signed in`,
+      actorOverride: { portal: 'student', id: found.id, name: found.fullName, role: 'Student' },
+    });
     const token = signSessionToken(sessionPayload);
     const res = NextResponse.json({ ok: true, session: sessionPayload });
     attachSessionCookie(res, token);

@@ -85,11 +85,42 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const rawPage = searchParams.get('page');
+    const rawLimit = searchParams.get('limit');
+    const shouldPaginate = rawPage !== null || rawLimit !== null;
+
+    if (shouldPaginate) {
+      const parsedPage = parseInt(rawPage || '1', 10);
+      const parsedLimit = parseInt(rawLimit || '50', 10);
+      const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+      const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 200) : 50;
+      const [total, docs] = await Promise.all([
+        col.countDocuments(query),
+        col
+          .find(query)
+          .sort({ rollNumber: 1, fullName: 1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .toArray(),
+      ]);
+
+      return NextResponse.json({
+        ok: true,
+        count: docs.length,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        students: docs.map((s) => sanitizeStudentOut(s, 'admin')),
+      });
+    }
+
     const docs = await col.find(query).sort({ rollNumber: 1, fullName: 1 }).toArray();
 
     return NextResponse.json({
       ok: true,
       count: docs.length,
+      total: docs.length,
       students: docs.map((s) => sanitizeStudentOut(s, 'admin')),
     });
   } catch (err) {

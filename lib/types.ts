@@ -1504,7 +1504,11 @@ export interface StudentInvoice {
   feeBreakdown?: AdmissionFeeItem[];
   totalPayable: number;
   paidAmount: number;
-  status: 'Paid' | 'Partial' | 'Unpaid';
+  status: 'Paid' | 'Partial' | 'Unpaid' | 'Pending Verification';
+  submittedAmount?: number;
+  submittedAt?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
   paymentMethod?: 'Cash' | 'bKash' | 'Nagad' | 'Rocket' | 'Bank';
   transactionId?: string;
   paymentDate?: string;
@@ -1534,7 +1538,11 @@ export interface SmsLog {
   recipientCount: number;
   message: string;
   sentAt: string;
-  status: 'Delivered' | 'Queued';
+  status: 'Delivered' | 'Queued' | 'Not Configured' | 'Partial' | 'Failed';
+  provider?: string;
+  deliveredCount?: number;
+  failedCount?: number;
+  errorSummary?: string;
 }
 
 export interface AdminUserAccount {
@@ -1544,4 +1552,37 @@ export interface AdminUserAccount {
   password: string;
   role: 'Admin' | 'Institute Manager' | 'Accountant';
   active: boolean;
+}
+
+export type AttendanceStatus = 'P' | 'A' | 'L' | 'LV';
+
+export interface AttendanceEntry {
+  studentId: string;
+  rollNumber: string;
+  fullName: string;
+  status: AttendanceStatus;
+  remark?: string;
+}
+
+export interface AttendanceRecord {
+  id: string;
+  date: string; // YYYY-MM-DD
+  className: string;
+  group: string;
+  sectionName: string;
+  shift: ShiftType;
+  takenById: string;
+  takenByName: string;
+  takenByRole: string;
+  updatedAt: string;
+  smsNotifiedAt?: string;
+  smsStatus?: SmsLog['status'];
+  summary: {
+    present: number;
+    absent: number;
+    late: number;
+    leave: number;
+    total: number;
+  };
+  entries: AttendanceEntry[];
 }

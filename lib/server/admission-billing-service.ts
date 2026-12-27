@@ -1,6 +1,7 @@
 import { Db } from 'mongodb';
 import { COLLECTIONS, bumpSyncVersion } from './mongodb';
 import { StoredStudent, ensureSettingsDoc, sanitizeStudentOut, stripMongoDoc } from './erp-repository';
+import { sendSmsBatch } from './sms-gateway';
 import {
   AcademicClass,
   AcademicGroup,
@@ -227,30 +228,7 @@ export async function dispatchAdmissionPaymentSms(
   const label = params.type === 're-admission' ? 'Re-admission' : 'Admission';
   const msg = `Dear ${params.recipientName}, ${label} fee BDT ${params.amount.toLocaleString()} for ${params.className} (${params.academicYear}) confirmed via ${params.channel}. Receipt: ${params.receiptNo}. - ${settings.cmsConfig.schoolName}`;
 
-  const apiKey = process.env.SMS_GATEWAY_API_KEY?.trim();
-  let status: SmsLog['status'] = 'Delivered';
-
-  if (apiKey && settings.smsConfig.endpointUrl?.trim()) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
-      await fetch(settings.smsConfig.endpointUrl.trim(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          senderId: settings.smsConfig.senderId,
-          to: cleanPhone,
-          message: msg,
-        }),
-        signal: controller.signal,
-      }).catch(() => undefined);
-      clearTimeout(timer);
-    } catch {
-      status = 'Queued';
-    }
-  } else {
-    status = 'Queued';
-  }
+  const result = await sendSmsBatch(settings.smsConfig, [cleanPhone], msg);
 
   const nowIso = new Date().toISOString();
   const smsLog: SmsLog = {
@@ -259,12 +237,16 @@ export async function dispatchAdmissionPaymentSms(
     recipientCount: 1,
     message: msg,
     sentAt: nowIso.replace('T', ' ').slice(0, 16),
-    status,
+    status: result.status,
+    provider: result.provider,
+    deliveredCount: result.deliveredCount,
+    failedCount: result.failedCount,
+    ...(result.errorSummary ? { errorSummary: result.errorSummary } : {}),
   };
 
   await db.collection<SmsLog>(COLLECTIONS.SMS_LOGS).insertOne(smsLog);
   await bumpSyncVersion(db, 'sms_logs');
-  return nowIso;
+  return result.status === 'Delivered' ? nowIso : undefined;
 }
 
 export async function syncAdmissionInvoice(

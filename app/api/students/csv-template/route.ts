@@ -35,9 +35,8 @@ export async function GET(req: NextRequest) {
   }
 
   const needsInitialSetup = db ? await getNeedsInitialAdminSetup(db).catch(() => false) : false;
-  const isTrustedClient = req.headers.get('x-requested-with') === 'erp-client';
 
-  if (!isAdminSession(session) && !needsInitialSetup && !isTrustedClient) {
+  if (!isAdminSession(session) && !needsInitialSetup) {
     return NextResponse.json({ error: 'Admin authentication required.' }, { status: 401 });
   }
 

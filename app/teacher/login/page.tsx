@@ -12,7 +12,7 @@ const REMEMBERED_TEACHER_KEY = 'erp_teacher_remembered_id_v1';
 
 export default function TeacherLoginPage() {
   const router = useRouter();
-  const { state, refreshFromServer } = useERPStore();
+  const { state, isHydrated, authSession, refreshFromServer } = useERPStore();
   const { cmsConfig } = state;
   const brandCrestUrl = resolveBrandCrestUrl(cmsConfig);
   const teacherAppTitle = `${cmsConfig.schoolName?.trim() || 'School'} — Teacher Portal`;
@@ -23,6 +23,12 @@ export default function TeacherLoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (isHydrated && authSession?.portal === 'teacher') {
+      router.replace('/teacher/dashboard');
+    }
+  }, [isHydrated, authSession?.portal, router]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

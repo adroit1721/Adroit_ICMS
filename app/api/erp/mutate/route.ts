@@ -1,15 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { COLLECTIONS, bumpSyncVersion, getDb } from '@/lib/server/mongodb';
 import {
+  AdminRole,
   assertTrustedOrigin,
   computeAdmissionVerifyToken,
   encryptAdminPin,
   getSessionFromRequest,
+  hasAdminRole,
   hashPassword,
   isAdminSession,
   sanitizeMongoInput,
   sanitizeSafeUrl,
 } from '@/lib/server/security';
+import { writeAuditLog } from '@/lib/server/audit-log';
+import { getSmsGatewayStatus, isSafeHttpsGatewayUrl } from '@/lib/server/sms-gateway';
 import {
   SettingsDocument,
   StoredAdminUser,
@@ -175,8 +179,14 @@ export async function POST(req: NextRequest) {
     const session = getSessionFromRequest(req);
     const db = await getDb();
 
-    // Public action: Submit admission application
+    // Admin-only legacy quick add (public online admissions must go through /api/admissions/submit)
     if (action === 'addAdmissionApplication') {
+      if (!isAdminSession(session)) {
+        return NextResponse.json(
+          { error: 'Public admissions must be submitted through the official admission portal.' },
+          { status: 403 }
+        );
+      }
       const applicantName = typeof payload.applicantName === 'string' ? payload.applicantName.trim() : '';
       if (!applicantName) {
         return NextResponse.json({ error: 'Applicant name is required.' }, { status: 400 });
@@ -335,21 +345,52 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, data: groupPreference, syncVersion });
     }
 
-    // Fee payment recording (Admin OR Student paying their own fee)
+    // Fee payment recording (Admin settles as Paid/Partial; Student submits as Pending Verification only)
     if (action === 'recordFeePayment') {
+      const isAdmin = hasAdminRole(session, ['Admin', 'Accountant']);
       const studentId = typeof payload.studentId === 'string' ? payload.studentId.trim() : '';
       const allowedByStudent = session?.portal === 'student' && session.userId === studentId;
-      if (!allowedByStudent && !isAdminSession(session)) {
-        return NextResponse.json({ error: 'Authentication required.' }, { status: 403 });
+      if (!allowedByStudent && !isAdmin) {
+        return NextResponse.json(
+          { error: 'Only Admin, Accountant, or the student account may submit a payment.' },
+          { status: 403 }
+        );
       }
 
       const invoiceId = typeof payload.invoiceId === 'string' ? payload.invoiceId.trim() : undefined;
       const month = typeof payload.month === 'string' ? payload.month.trim() : 'Current Month';
       const amount = Number(payload.amount || 0);
-      const method = (payload.method as StudentInvoice['paymentMethod']) || 'bKash';
-      const transactionId = typeof payload.transactionId === 'string' ? payload.transactionId.trim() : `TXN-${Date.now()}`;
+      const allowedMethods = new Set<NonNullable<StudentInvoice['paymentMethod']>>([
+        'Cash',
+        'bKash',
+        'Nagad',
+        'Rocket',
+        'Bank',
+      ]);
+      const rawMethod = typeof payload.method === 'string' ? payload.method.trim() : 'bKash';
+      const method = (
+        allowedMethods.has(rawMethod as NonNullable<StudentInvoice['paymentMethod']>)
+          ? rawMethod
+          : 'bKash'
+      ) as StudentInvoice['paymentMethod'];
 
-      if (!studentId || Number.isNaN(amount) || amount <= 0) {
+      if (!isAdmin && method === 'Cash') {
+        return NextResponse.json(
+          { error: 'Cash payments can only be recorded by the institute office.' },
+          { status: 400 }
+        );
+      }
+
+      const rawTrxId = typeof payload.transactionId === 'string' ? payload.transactionId.trim() : '';
+      if (!isAdmin && rawTrxId.length < 4) {
+        return NextResponse.json(
+          { error: 'A valid Transaction ID (TrxID) of at least 4 characters is required.' },
+          { status: 400 }
+        );
+      }
+      const transactionId = rawTrxId || `TXN-${Date.now()}`;
+
+      if (!studentId || !Number.isFinite(amount) || amount <= 0) {
         return NextResponse.json({ error: 'Valid student ID and positive amount required.' }, { status: 400 });
       }
 
@@ -359,23 +400,73 @@ export async function POST(req: NextRequest) {
       }
 
       const invoicesCol = db.collection<StudentInvoice>(COLLECTIONS.INVOICES);
+
+      // Block reusing the same non-Cash TrxID across different invoices
+      if (method !== 'Cash' && rawTrxId) {
+        const escapedTrx = rawTrxId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const duplicateTrx = await invoicesCol.findOne({
+          transactionId: { $regex: `^${escapedTrx}$`, $options: 'i' },
+          ...(invoiceId ? { id: { $ne: invoiceId } } : {}),
+        });
+        if (duplicateTrx) {
+          return NextResponse.json(
+            { error: `Transaction ID "${rawTrxId}" has already been submitted on another invoice.` },
+            { status: 409 }
+          );
+        }
+      }
+
       const today = new Date().toISOString().split('T')[0];
+      const nowIso = new Date().toISOString();
 
       if (invoiceId) {
         const existingInv = await invoicesCol.findOne({ id: invoiceId, studentId });
         if (!existingInv) {
           return NextResponse.json({ error: 'Invoice not found.' }, { status: 404 });
         }
-        const nextPaid = Math.min(existingInv.totalPayable, (existingInv.paidAmount || 0) + amount);
+        if (!isAdmin && existingInv.status === 'Paid') {
+          return NextResponse.json({ error: 'This invoice is already paid.' }, { status: 409 });
+        }
+        const cleanExisting = stripMongoDoc(
+          existingInv as unknown as Record<string, unknown>
+        ) as unknown as StudentInvoice;
+
+        if (!isAdmin) {
+          const pendingInv: StudentInvoice = {
+            ...cleanExisting,
+            status: 'Pending Verification',
+            submittedAmount: Math.min(cleanExisting.totalPayable, amount),
+            submittedAt: nowIso,
+            paymentMethod: method,
+            transactionId,
+            paymentDate: today,
+          };
+          await invoicesCol.updateOne({ id: invoiceId }, { $set: pendingInv });
+          const syncVersion = await bumpSyncVersion(db, 'invoices');
+          return NextResponse.json({ ok: true, data: pendingInv, syncVersion });
+        }
+
+        const nextPaid = Math.min(cleanExisting.totalPayable, (cleanExisting.paidAmount || 0) + amount);
         const updated: StudentInvoice = {
-          ...stripMongoDoc(existingInv as unknown as Record<string, unknown>) as unknown as StudentInvoice,
+          ...cleanExisting,
           paidAmount: nextPaid,
-          status: nextPaid >= existingInv.totalPayable ? 'Paid' : 'Partial',
+          status: nextPaid >= cleanExisting.totalPayable ? 'Paid' : 'Partial',
           paymentMethod: method,
           transactionId,
           paymentDate: today,
+          verifiedBy: session?.username || 'Admin',
+          verifiedAt: nowIso,
         };
         await invoicesCol.updateOne({ id: invoiceId }, { $set: updated });
+        await writeAuditLog(db, {
+          req,
+          session,
+          action: 'fee.verify_payment',
+          targetType: 'invoice',
+          targetId: invoiceId,
+          summary: `Verified payment of BDT ${amount} (${method}) for ${cleanExisting.studentName} (${cleanExisting.invoiceNo})`,
+          metadata: { invoiceNo: cleanExisting.invoiceNo, amount, method, transactionId, status: updated.status },
+        });
         const syncVersion = await bumpSyncVersion(db, 'invoices');
         return NextResponse.json({ ok: true, data: updated, syncVersion });
       }
@@ -394,13 +485,27 @@ export async function POST(req: NextRequest) {
         month,
         academicYear: resolveDefaultBatchCycle(student.className, settings.instituteRules, clsObj || undefined),
         totalPayable: amount,
-        paidAmount: amount,
-        status: 'Paid',
+        paidAmount: isAdmin ? amount : 0,
+        status: isAdmin ? 'Paid' : 'Pending Verification',
+        ...(isAdmin
+          ? { verifiedBy: session?.username || 'Admin', verifiedAt: nowIso }
+          : { submittedAmount: amount, submittedAt: nowIso }),
         paymentMethod: method,
         transactionId,
         paymentDate: today,
       };
       await invoicesCol.insertOne(newInv);
+      await writeAuditLog(db, {
+        req,
+        session,
+        action: isAdmin ? 'fee.record_payment' : 'fee.student_submit_payment',
+        targetType: 'invoice',
+        targetId: newInv.id,
+        summary: isAdmin
+          ? `Recorded fee payment of BDT ${amount} (${method}) for ${student.fullName} (${newInv.invoiceNo})`
+          : `Student submitted fee payment of BDT ${amount} (${method}) awaiting verification (${newInv.invoiceNo})`,
+        metadata: { invoiceNo: newInv.invoiceNo, amount, method, transactionId, status: newInv.status },
+      });
       const syncVersion = await bumpSyncVersion(db, 'invoices');
       return NextResponse.json({ ok: true, data: newInv, syncVersion });
     }
@@ -628,32 +733,55 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, syncVersion });
     }
 
-    // Teacher (lock submitted roster) or Admin (lock/unlock roster)
+    // Teacher (lock only assigned class/group/section roster) or Admin (lock subject roster)
     if (action === 'lockExamRoster') {
       const isTeacher = session?.portal === 'teacher';
       const isAdmin = isAdminSession(session);
       if (!isTeacher && !isAdmin) {
         return NextResponse.json({ error: 'Faculty or Admin login required.' }, { status: 403 });
       }
-      const examId = String(payload.examId || '');
-      const subjectId = String(payload.subjectId || '');
+      const examId = String(payload.examId || '').trim();
+      const subjectId = String(payload.subjectId || '').trim();
+      if (!examId || !subjectId) {
+        return NextResponse.json({ error: 'Exam and Subject IDs are required.' }, { status: 400 });
+      }
+
       if (isTeacher && session) {
         const exam = await db.collection<Exam>(COLLECTIONS.EXAMS).findOne({ id: examId });
-        const matchingAssignments = (exam?.examinerAssignments || []).filter(
-          (a) => a.subjectId === subjectId
+        const ownAssignments = (exam?.examinerAssignments || []).filter(
+          (a) => a.subjectId === subjectId && a.teacherId === session.userId
         );
-        const isAssignedInExam = matchingAssignments.some((a) => a.teacherId === session.userId);
-        if (!isAssignedInExam) {
+        if (ownAssignments.length === 0) {
           return NextResponse.json(
             { error: 'Only an assigned examiner or Admin can lock this subject roster.' },
             { status: 403 }
           );
         }
+
+        const studentFilters = ownAssignments.map((a) => ({
+          className: a.className,
+          ...(a.sectionName && a.sectionName !== 'Common' ? { sectionName: a.sectionName } : {}),
+          ...(a.group && a.group !== 'All' && a.group !== 'General' ? { group: a.group } : {}),
+        }));
+        const allowedStudents = await db
+          .collection<StoredStudent>(COLLECTIONS.STUDENTS)
+          .find({ $or: studentFilters }, { projection: { id: 1 } })
+          .toArray();
+        const allowedStudentIds = allowedStudents.map((s) => s.id).filter(Boolean);
+
+        if (allowedStudentIds.length > 0) {
+          await db.collection<MarkEntry>(COLLECTIONS.MARK_ENTRIES).updateMany(
+            { examId, subjectId, studentId: { $in: allowedStudentIds } },
+            { $set: { isLocked: true } }
+          );
+        }
+      } else {
+        await db.collection<MarkEntry>(COLLECTIONS.MARK_ENTRIES).updateMany(
+          { examId, subjectId },
+          { $set: { isLocked: true } }
+        );
       }
-      await db.collection<MarkEntry>(COLLECTIONS.MARK_ENTRIES).updateMany(
-        { examId, subjectId },
-        { $set: { isLocked: true } }
-      );
+
       const syncVersion = await bumpSyncVersion(db, 'mark_entries');
       return NextResponse.json({ ok: true, syncVersion });
     }
@@ -661,6 +789,96 @@ export async function POST(req: NextRequest) {
     // All remaining actions require Admin / Manager / Accountant session
     if (!isAdminSession(session)) {
       return NextResponse.json({ error: 'Administrative authorization required.' }, { status: 403 });
+    }
+
+    // Enforce granular role-based separation of duties across back-office roles
+    const SUPER_ADMIN_ONLY_ACTIONS = new Set([
+      'addAdminUser',
+      'updateAdminUser',
+      'deleteAdminUser',
+      'resetOperationalData',
+      'updateMfsConfig',
+      'updateSmsConfig',
+      'updateInstituteRules',
+    ]);
+    const FINANCE_ACTIONS = new Set([
+      'createInvoice',
+      'generateBulkInvoices',
+      'verifyAdmissionPaymentAndFinalize',
+    ]);
+
+    const allowedRoles: readonly AdminRole[] = SUPER_ADMIN_ONLY_ACTIONS.has(action)
+      ? ['Admin']
+      : FINANCE_ACTIONS.has(action)
+      ? ['Admin', 'Accountant']
+      : ['Admin', 'Institute Manager'];
+
+    if (!hasAdminRole(session, allowedRoles)) {
+      await writeAuditLog(db, {
+        req,
+        session,
+        action: 'auth.access_denied',
+        targetType: 'mutation',
+        targetId: action,
+        summary: `Role "${session?.role}" denied access to action "${action}"`,
+        metadata: { action, requiredRoles: allowedRoles.join(',') },
+      });
+      return NextResponse.json(
+        {
+          error: `Permission denied: "${action}" requires ${allowedRoles.join(' or ')} role.`,
+        },
+        { status: 403 }
+      );
+    }
+
+    const AUDITED_ADMIN_ACTIONS = new Set([
+      'updateCMSConfig',
+      'updateInstituteRules',
+      'updateMfsConfig',
+      'updateSmsConfig',
+      'sendSmsBroadcast',
+      'addAdminUser',
+      'updateAdminUser',
+      'deleteAdminUser',
+      'deleteStudent',
+      'bulkDeleteStudents',
+      'markStudentsTransferred',
+      'promoteStudents',
+      'graduateStudents',
+      'deleteTeacher',
+      'deleteExam',
+      'updateExam',
+      'saveExamTabulation',
+      'unlockExamRoster',
+      'createInvoice',
+      'generateBulkInvoices',
+      'verifyAdmissionPaymentAndFinalize',
+      'resetOperationalData',
+    ]);
+    if (AUDITED_ADMIN_ACTIONS.has(action)) {
+      await writeAuditLog(db, {
+        req,
+        session,
+        action: `erp.${action}`,
+        targetType: 'mutation',
+        targetId:
+          typeof payload.id === 'string'
+            ? payload.id
+            : typeof payload.examId === 'string'
+            ? payload.examId
+            : typeof payload.applicationId === 'string'
+            ? payload.applicationId
+            : action,
+        summary: `${session?.role} "${session?.username}" executed "${action}"`,
+        metadata: {
+          action,
+          ...(typeof payload.id === 'string' ? { targetId: payload.id } : {}),
+          ...(typeof payload.month === 'string' ? { month: payload.month } : {}),
+          ...(typeof payload.amount === 'number' ? { amount: payload.amount } : {}),
+          ...(typeof payload.className === 'string' ? { className: payload.className } : {}),
+          ...(Array.isArray(payload.studentIds) ? { studentCount: payload.studentIds.length } : {}),
+        },
+      });
     }
 
     const settingsCol = db.collection<SettingsDocument>(COLLECTIONS.SETTINGS);
@@ -1297,7 +1515,16 @@ export async function POST(req: NextRequest) {
 
       case 'updateSmsConfig': {
         const currentSettings = await ensureSettingsDoc(db);
-        const nextCfg = { ...currentSettings.smsConfig, ...(payload.updates as Partial<SmsGatewayConfig>) };
+        const updates = (payload.updates || {}) as Partial<SmsGatewayConfig>;
+        if (typeof updates.endpointUrl === 'string' && updates.endpointUrl.trim()) {
+          if (!isSafeHttpsGatewayUrl(updates.endpointUrl.trim())) {
+            return NextResponse.json(
+              { error: 'SMS Provider API Endpoint must be a valid public HTTPS URL.' },
+              { status: 400 }
+            );
+          }
+        }
+        const nextCfg = { ...currentSettings.smsConfig, ...updates };
         await settingsCol.updateOne(
           { _id: 'primary' },
           { $set: { smsConfig: nextCfg, updatedAt: new Date().toISOString() } }
@@ -3260,13 +3487,21 @@ export async function POST(req: NextRequest) {
       }
 
       case 'sendSmsBroadcast': {
+        const settings = await ensureSettingsDoc(db);
+        const gateway = getSmsGatewayStatus(settings.smsConfig);
         const newLog: SmsLog = {
           id: `sms-${uidSuffix()}`,
           recipientGroup: String(payload.recipientGroup || ''),
           recipientCount: Number(payload.recipientCount || 0),
           message: String(payload.message || ''),
           sentAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
-          status: 'Delivered',
+          status: gateway.liveConfigured ? 'Queued' : 'Not Configured',
+          provider: gateway.provider,
+          ...(!gateway.liveConfigured
+            ? {
+                errorSummary: `Missing server setup: ${gateway.missingEnvVars.join(', ') || 'valid HTTPS endpoint'}`,
+              }
+            : {}),
         };
         await db.collection<SmsLog>(COLLECTIONS.SMS_LOGS).insertOne(newLog);
         const syncVersion = await bumpSyncVersion(db, 'sms_logs');

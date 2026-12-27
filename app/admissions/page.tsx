@@ -154,6 +154,7 @@ function AdmissionsContent() {
 
   // Quick Admit Card lookup by Application ID state
   const [admitLookupCode, setAdmitLookupCode] = useState('');
+  const [admitLookupVerifier, setAdmitLookupVerifier] = useState('');
   const [admitLookupLoading, setAdmitLookupLoading] = useState(false);
   const [admitLookupError, setAdmitLookupError] = useState<string | null>(null);
   const [admitLookupResult, setAdmitLookupResult] = useState<{
@@ -396,11 +397,15 @@ function AdmissionsContent() {
     setAdmitLookupError(null);
     setAdmitLookupResult(null);
 
-    if (!admitLookupCode.trim()) {
-      setAdmitLookupError('Enter your Application ID / Code (e.g. APP-8901).');
+    const verifier = admitLookupVerifier.trim();
+    if (!admitLookupCode.trim() || !verifier) {
+      setAdmitLookupError(
+        'Enter both your Application ID / Code and Guardian Mobile Number or Date of Birth.'
+      );
       return;
     }
 
+    const looksLikeDate = /[\/\-]/.test(verifier);
     setAdmitLookupLoading(true);
     try {
       const res = await fetch('/api/admissions/track', {
@@ -411,6 +416,7 @@ function AdmissionsContent() {
         },
         body: JSON.stringify({
           applicationCode: admitLookupCode.trim().toUpperCase(),
+          ...(looksLikeDate ? { dateOfBirth: verifier } : { phone: verifier }),
           lookupMode: 'admit-card',
         }),
       });
@@ -1231,7 +1237,7 @@ function AdmissionsContent() {
                 Download Admission Test Admit Card (By Application ID)
               </h2>
               <p className="text-xs text-on-surface-variant mt-0.5">
-                Enter your Application ID (e.g. APP-8901). Once your admission test fee is paid at the school counter (or verified via MFS), your Admit Card and Test Roll will download immediately.
+                Enter your Application ID (e.g. APP-8901) along with your Guardian Mobile Number or Date of Birth to verify ownership. Once your admission test fee is paid or verified, your Admit Card and Test Roll will download immediately.
               </p>
             </div>
 
@@ -1243,7 +1249,7 @@ function AdmissionsContent() {
             )}
 
             <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end text-xs">
-              <div className="flex-1 max-w-sm">
+              <div className="flex-1 max-w-xs">
                 <label className="block font-semibold text-on-surface mb-1">
                   Application ID / Code *
                 </label>
@@ -1254,6 +1260,19 @@ function AdmissionsContent() {
                   onChange={(e) => setAdmitLookupCode(e.target.value.toUpperCase())}
                   placeholder="e.g. APP-8901"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono font-bold uppercase"
+                />
+              </div>
+              <div className="flex-1 max-w-xs">
+                <label className="block font-semibold text-on-surface mb-1">
+                  Guardian Mobile or Date of Birth *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={admitLookupVerifier}
+                  onChange={(e) => setAdmitLookupVerifier(e.target.value)}
+                  placeholder="01XXXXXXXXX or DD/MM/YYYY"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm font-mono"
                 />
               </div>
               <button

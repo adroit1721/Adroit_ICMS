@@ -6,7 +6,7 @@ import {
   encryptAdminPin,
   getSessionFromRequest,
   hashPassword,
-  isAdminSession,
+  hasAdminRole,
   sanitizeMongoInput,
 } from '@/lib/server/security';
 import {
@@ -212,8 +212,11 @@ export async function POST(req: NextRequest) {
   }
 
   const session = getSessionFromRequest(req);
-  if (!isAdminSession(session)) {
-    return NextResponse.json({ error: 'Admin authentication required.' }, { status: 401 });
+  if (!hasAdminRole(session, ['Admin', 'Institute Manager'])) {
+    return NextResponse.json(
+      { error: 'Admin or Institute Manager authorization required.' },
+      { status: 403 }
+    );
   }
 
   try {

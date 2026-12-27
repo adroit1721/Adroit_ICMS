@@ -24,6 +24,8 @@ function BillingTabInner() {
   const [subTab, setSubTab] = useState<'ledger' | 'gateway'>('ledger');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
+  const [invoicePage, setInvoicePage] = useState(1);
+  const INVOICES_PER_PAGE = 25;
   const [showCollectModal, setShowCollectModal] = useState(false);
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [receiptInvoice, setReceiptInvoice] = useState<StudentInvoice | null>(null);
@@ -32,7 +34,9 @@ function BillingTabInner() {
     bkashLive: boolean;
     nagadLive: boolean;
     rocketLive: boolean;
+    sslcommerzLive?: boolean;
     smsLive: boolean;
+    webhookSecretConfigured?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -70,12 +74,21 @@ function BillingTabInner() {
 
   const filteredInvoices = invoices.filter((inv) => {
     const matchesStatus = filterStatus === 'all' || inv.status === filterStatus;
+    const q = searchTerm.toLowerCase();
     const matchesSearch =
-      inv.studentName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      inv.invoiceNo.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      inv.rollNumber.toString() === searchTerm;
+      !q ||
+      inv.studentName.toLowerCase().includes(q) ||
+      inv.invoiceNo.toLowerCase().includes(q) ||
+      inv.rollNumber.toString() === searchTerm ||
+      (inv.transactionId || '').toLowerCase().includes(q);
     return matchesStatus && matchesSearch;
   });
+  const totalInvoicePages = Math.max(1, Math.ceil(filteredInvoices.length / INVOICES_PER_PAGE));
+  const safeInvoicePage = Math.min(invoicePage, totalInvoicePages);
+  const pagedInvoices = filteredInvoices.slice(
+    (safeInvoicePage - 1) * INVOICES_PER_PAGE,
+    safeInvoicePage * INVOICES_PER_PAGE
+  );
 
   const handleCollectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -235,7 +248,10 @@ function BillingTabInner() {
                 type="text"
                 placeholder="Search invoice #, roll, or student name..."
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setInvoicePage(1);
+                }}
                 className="w-full pl-10 pr-4 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface focus:outline-none"
               />
             </div>
@@ -244,10 +260,14 @@ function BillingTabInner() {
               <span className="text-xs text-on-surface-variant font-medium">Status:</span>
               <select
                 value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
+                onChange={(e) => {
+                  setFilterStatus(e.target.value);
+                  setInvoicePage(1);
+                }}
                 className="px-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface"
               >
                 <option value="all">All Statuses</option>
+                <option value="Pending Verification">Pending Verification</option>
                 <option value="Paid">Paid</option>
                 <option value="Partial">Partial</option>
                 <option value="Unpaid">Unpaid / Due</option>
@@ -273,7 +293,7 @@ function BillingTabInner() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-outline-variant/10 text-on-surface">
-                  {filteredInvoices.map((inv) => (
+                  {pagedInvoices.map((inv) => (
                     <tr key={inv.id} className="hover:bg-surface-container-low/40 transition-colors">
                       <td className="py-3.5 px-4 font-mono font-bold text-primary-container tabular-nums">
                         {inv.invoiceNo}
@@ -323,9 +343,22 @@ function BillingTabInner() {
                         )}
                       </td>
                       <td className="py-3.5 px-4 font-semibold">
-                        <span className={inv.status === 'Paid' ? 'text-emerald-800' : 'text-red-700'}>
+                        <span
+                          className={
+                            inv.status === 'Paid'
+                              ? 'text-emerald-800'
+                              : inv.status === 'Pending Verification'
+                              ? 'inline-flex items-center px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[11px] font-bold'
+                              : 'text-red-700'
+                          }
+                        >
                           {inv.status}
                         </span>
+                        {inv.status === 'Pending Verification' && inv.submittedAmount ? (
+                          <span className="block text-[10px] font-mono text-amber-800 mt-0.5">
+                            Submitted: ৳{inv.submittedAmount}
+                          </span>
+                        ) : null}
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5 justify-end">
@@ -343,19 +376,43 @@ function BillingTabInner() {
                               type="button"
                               onClick={() => {
                                 const remaining = Math.max(0, inv.totalPayable - (inv.paidAmount || 0));
+                                const isPending = inv.status === 'Pending Verification';
+                                const verifyAmount =
+                                  isPending && inv.submittedAmount && inv.submittedAmount > 0
+                                    ? inv.submittedAmount
+                                    : remaining > 0
+                                    ? remaining
+                                    : inv.totalPayable;
+                                const verifyMethod =
+                                  isPending && inv.paymentMethod ? inv.paymentMethod : 'Cash';
+                                const verifyTrx =
+                                  isPending && inv.transactionId
+                                    ? inv.transactionId
+                                    : `CASH-${Date.now().toString().slice(-6)}`;
                                 const settled = recordFeePayment({
                                   invoiceId: inv.id,
                                   studentId: inv.studentId,
                                   month: inv.month,
-                                  amount: remaining > 0 ? remaining : inv.totalPayable,
-                                  method: 'Cash',
-                                  transactionId: `CASH-${Date.now().toString().slice(-6)}`,
+                                  amount: verifyAmount,
+                                  method: verifyMethod,
+                                  transactionId: verifyTrx,
                                 });
-                                if (settled) setReceiptInvoice(settled);
+                                if (settled) {
+                                  setReceiptInvoice(settled);
+                                  showToast(
+                                    isPending
+                                      ? `Verified ৳${verifyAmount} (${verifyMethod}) for ${settled.studentName}.`
+                                      : `Marked ৳${verifyAmount} paid for ${settled.studentName}.`
+                                  );
+                                }
                               }}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-bold cursor-pointer"
+                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                                inv.status === 'Pending Verification'
+                                  ? 'bg-amber-100 text-amber-950 hover:bg-amber-200'
+                                  : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              }`}
                             >
-                              Mark Paid
+                              {inv.status === 'Pending Verification' ? 'Verify & Mark Paid' : 'Mark Paid'}
                             </button>
                           )}
                         </div>
@@ -365,6 +422,36 @@ function BillingTabInner() {
                 </tbody>
               </table>
             </div>
+            {filteredInvoices.length > INVOICES_PER_PAGE && (
+              <div className="flex items-center justify-between px-4 py-3 border-t border-outline-variant/20 bg-surface-container-low/50 text-xs text-on-surface-variant">
+                <span>
+                  Showing {(safeInvoicePage - 1) * INVOICES_PER_PAGE + 1}–
+                  {Math.min(safeInvoicePage * INVOICES_PER_PAGE, filteredInvoices.length)} of{' '}
+                  {filteredInvoices.length} invoices
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safeInvoicePage <= 1}
+                    onClick={() => setInvoicePage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1 rounded-lg border border-outline-variant/40 bg-white text-on-surface font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Previous
+                  </button>
+                  <span className="font-mono font-semibold text-on-surface">
+                    {safeInvoicePage} / {totalInvoicePages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeInvoicePage >= totalInvoicePages}
+                    onClick={() => setInvoicePage((p) => Math.min(totalInvoicePages, p + 1))}
+                    className="px-3 py-1 rounded-lg border border-outline-variant/40 bg-white text-on-surface font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -404,15 +491,17 @@ function BillingTabInner() {
             <div className="flex items-center gap-2 font-semibold text-on-surface">
               <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>
-                Server MFS &amp; SMS Gateway Readiness:{' '}
-                <strong>bKash</strong> ({mfsCaps?.bkashLive ? 'Live API Keys Loaded' : 'Manual TrxID Mode'}) &bull;{' '}
-                <strong>Nagad</strong> ({mfsCaps?.nagadLive ? 'Live API Keys Loaded' : 'Manual TrxID Mode'}) &bull;{' '}
-                <strong>Rocket</strong> ({mfsCaps?.rocketLive ? 'Live API Keys Loaded' : 'Manual TrxID Mode'}) &bull;{' '}
-                <strong>SMS Dispatch</strong> ({mfsCaps?.smsLive ? 'API Active' : 'Audit Log Queue'})
+                Server Gateway Readiness:{' '}
+                <strong>bKash</strong> ({mfsCaps?.bkashLive ? 'Live API Ready' : 'Manual TrxID'}) &bull;{' '}
+                <strong>SSLCommerz</strong> ({mfsCaps?.sslcommerzLive ? 'Live API Ready' : 'Not Configured'}) &bull;{' '}
+                <strong>Nagad</strong> ({mfsCaps?.nagadLive ? 'Env Set (Manual TrxID)' : 'Manual TrxID'}) &bull;{' '}
+                <strong>Rocket</strong> ({mfsCaps?.rocketLive ? 'Env Set (Manual TrxID)' : 'Manual TrxID'}) &bull;{' '}
+                <strong>Webhook</strong> ({mfsCaps?.webhookSecretConfigured ? 'Signed' : 'Secret Missing'}) &bull;{' '}
+                <strong>SMS</strong> ({mfsCaps?.smsLive ? 'Live API Ready' : 'Not Configured'})
               </span>
             </div>
             <span className="text-[11px] text-on-surface-variant">
-              Add merchant secrets in server environment variables to switch from Manual TrxID to automated tokenized checkout.
+              Callback / IPN URL: <code className="font-mono font-semibold text-on-surface">/api/payments/callback</code> &bull; Secrets stay server-side in environment variables.
             </span>
           </div>
 

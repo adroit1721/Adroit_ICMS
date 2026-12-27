@@ -1,44 +1,60 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/server/mongodb';
-import { ensureSettingsDoc } from '@/lib/server/erp-repository';
+import { COLLECTIONS, getDb } from '@/lib/server/mongodb';
+import { ensureSettingsDoc, stripMongoDoc } from '@/lib/server/erp-repository';
 import {
   assertTrustedOrigin,
   getSessionFromRequest,
-  isAdminSession,
+  hasAdminRole,
   sanitizeMongoInput,
 } from '@/lib/server/security';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { writeAuditLog } from '@/lib/server/audit-log';
+import {
+  getServerMfsCapabilities,
+  initiateGatewayCheckout,
+} from '@/lib/server/payment-gateway';
 import { finalizeAdmissionOrReAdmission } from '@/lib/server/admission-billing-service';
+import { StudentInvoice } from '@/lib/types';
 
-function getServerMfsCapabilities() {
-  const bkashLive = Boolean(
-    process.env.BKASH_APP_KEY?.trim() &&
-      process.env.BKASH_APP_SECRET?.trim() &&
-      process.env.BKASH_USERNAME?.trim() &&
-      process.env.BKASH_PASSWORD?.trim()
-  );
-  const nagadLive = Boolean(
-    process.env.NAGAD_MERCHANT_ID?.trim() && process.env.NAGAD_PRIVATE_KEY?.trim()
-  );
-  const rocketLive = Boolean(
-    process.env.ROCKET_BILLER_ID?.trim() && process.env.ROCKET_API_SECRET?.trim()
-  );
-  const smsLive = Boolean(process.env.SMS_GATEWAY_API_KEY?.trim());
-  return {
-    bkashLive,
-    nagadLive,
-    rocketLive,
-    smsLive,
-    anyLiveGateway: bkashLive || nagadLive || rocketLive,
-  };
-}
-
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const session = getSessionFromRequest(req);
+    const isStaff = hasAdminRole(session, ['Admin', 'Accountant', 'Institute Manager']);
     const db = await getDb();
     const settings = await ensureSettingsDoc(db);
+    const capabilities = getServerMfsCapabilities();
+
+    if (!isStaff) {
+      // Public/student view: expose only capabilities and public merchant wallet numbers
+      return NextResponse.json({
+        ok: true,
+        capabilities,
+        mfsConfig: {
+          defaultMonthlyFee: settings.mfsConfig.defaultMonthlyFee,
+          onlineCheckoutMode: settings.mfsConfig.onlineCheckoutMode,
+          bkash: {
+            enabled: settings.mfsConfig.bkash.enabled,
+            merchantNumber: settings.mfsConfig.bkash.merchantNumber,
+            mode: settings.mfsConfig.bkash.mode,
+          },
+          nagad: {
+            enabled: settings.mfsConfig.nagad.enabled,
+            merchantNumber: settings.mfsConfig.nagad.merchantNumber,
+            mode: settings.mfsConfig.nagad.mode,
+          },
+          rocket: {
+            enabled: settings.mfsConfig.rocket.enabled,
+            merchantNumber: settings.mfsConfig.rocket.merchantNumber,
+            mode: settings.mfsConfig.rocket.mode,
+          },
+        },
+        autoFeeReceiptSms: settings.smsConfig.autoFeeReceiptSms,
+      });
+    }
+
     return NextResponse.json({
       ok: true,
-      capabilities: getServerMfsCapabilities(),
+      capabilities,
       mfsConfig: settings.mfsConfig,
       autoFeeReceiptSms: settings.smsConfig.autoFeeReceiptSms,
     });
@@ -50,23 +66,23 @@ export async function GET() {
   }
 }
 
-/**
- * MFS Gateway Adapter Endpoint:
- * - action: 'capabilities' -> checks whether live bKash/Nagad/Rocket server API secrets exist in process.env
- * - action: 'initiate' -> prepares gateway checkout or returns manual merchant wallet instructions if live API keys aren't set yet
- * - action: 'verify-and-settle' -> Admin verification of manual MFS TrxID / Cash collection, or live webhook settlement
- */
 export async function POST(req: NextRequest) {
   if (!assertTrustedOrigin(req)) {
     return NextResponse.json({ error: 'Untrusted request origin' }, { status: 403 });
+  }
+
+  const rl = checkRateLimit(`mfs-api:${getClientIp(req)}`, 25, 10 * 60_000);
+  if (!rl.allowed) {
+    return rateLimitResponse(rl.retryAfterSeconds);
   }
 
   try {
     const raw = await req.json();
     const body = sanitizeMongoInput(raw) as {
       action?: string;
-      channel?: 'bKash' | 'Nagad' | 'Rocket' | 'Cash';
+      channel?: 'bKash' | 'Nagad' | 'Rocket' | 'SSLCommerz' | 'Cash';
       applicationId?: string;
+      invoiceId?: string;
       trxId?: string;
       amount?: number;
     };
@@ -81,45 +97,64 @@ export async function POST(req: NextRequest) {
 
     if (body.action === 'initiate') {
       const ch = body.channel || 'bKash';
-      const isChannelLive =
-        (ch === 'bKash' && capabilities.bkashLive) ||
-        (ch === 'Nagad' && capabilities.nagadLive) ||
-        (ch === 'Rocket' && capabilities.rocketLive);
+      const session = getSessionFromRequest(req);
+      const isFinanceStaff = hasAdminRole(session, ['Admin', 'Accountant']);
 
-      if (!isChannelLive) {
-        const merchantNumber =
-          ch === 'bKash'
-            ? settings.mfsConfig.bkash.merchantNumber
-            : ch === 'Nagad'
-            ? settings.mfsConfig.nagad.merchantNumber
-            : ch === 'Rocket'
-            ? settings.mfsConfig.rocket.merchantNumber
-            : '';
-
-        return NextResponse.json({
-          ok: true,
-          mode: 'manual-trx',
-          channel: ch,
-          merchantNumber,
-          message: `Live ${ch} tokenized checkout keys are not configured in server environment yet. Send exact fee to ${merchantNumber || 'the institute merchant wallet'} and submit the Transaction ID (TrxID).`,
-        });
+      let invoiceDoc: StudentInvoice | null = null;
+      if (body.invoiceId) {
+        const rawInv = await db
+          .collection<StudentInvoice>(COLLECTIONS.INVOICES)
+          .findOne({ id: String(body.invoiceId) });
+        if (!rawInv) {
+          return NextResponse.json({ error: 'Invoice not found.' }, { status: 404 });
+        }
+        invoiceDoc = stripMongoDoc(rawInv as unknown as Record<string, unknown>) as unknown as StudentInvoice;
+        const ownsInvoice = session?.portal === 'student' && session.userId === invoiceDoc.studentId;
+        if (!isFinanceStaff && !ownsInvoice) {
+          return NextResponse.json({ error: 'Not authorized for this invoice.' }, { status: 403 });
+        }
       }
 
-      // Live gateway integration hook point: when merchant API secrets are populated in process.env,
-      // tokenized checkout grant + payment URL creation executes cleanly here on the server side.
-      return NextResponse.json({
-        ok: true,
-        mode: 'gateway-api',
+      const dueAmount = invoiceDoc
+        ? Math.max(0, invoiceDoc.totalPayable - (invoiceDoc.paidAmount || 0))
+        : Number(body.amount || 0);
+
+      if (invoiceDoc && (!Number.isFinite(dueAmount) || dueAmount <= 0)) {
+        return NextResponse.json({ error: 'This invoice is already paid.' }, { status: 409 });
+      }
+
+      const origin =
+        process.env.APP_URL?.trim() ||
+        `${req.headers.get('x-forwarded-proto') || 'https'}://${
+          req.headers.get('x-forwarded-host') || req.headers.get('host') || 'localhost:3000'
+        }`;
+
+      const initRes = await initiateGatewayCheckout(settings.mfsConfig, {
         channel: ch,
-        paymentReference: `${ch.toUpperCase()}-LIVE-${Date.now().toString(36).toUpperCase()}`,
-        message: `${ch} tokenized gateway adapter is ready.`,
+        amount: dueAmount > 0 ? dueAmount : settings.mfsConfig.defaultMonthlyFee || 0,
+        invoiceId: invoiceDoc?.id || String(body.applicationId || ''),
+        invoiceNo: invoiceDoc?.invoiceNo || String(body.applicationId || `FEE-${Date.now()}`),
+        customerName: invoiceDoc?.studentName || 'Student',
+        callbackBaseUrl: origin,
       });
+
+      if (!initRes.ok) {
+        return NextResponse.json(
+          { ok: false, mode: initRes.mode, error: initRes.error || initRes.message },
+          { status: 502 }
+        );
+      }
+
+      return NextResponse.json(initRes);
     }
 
     if (body.action === 'verify-and-settle') {
       const session = getSessionFromRequest(req);
-      if (!isAdminSession(session)) {
-        return NextResponse.json({ error: 'Admin verification required.' }, { status: 401 });
+      if (!hasAdminRole(session, ['Admin', 'Accountant'])) {
+        return NextResponse.json(
+          { error: 'Admin or Accountant verification required.' },
+          { status: 403 }
+        );
       }
       if (!body.applicationId) {
         return NextResponse.json({ error: 'applicationId is required.' }, { status: 400 });
@@ -128,12 +163,24 @@ export async function POST(req: NextRequest) {
         applicationId: body.applicationId,
         verifiedBy: session?.username || 'Admin',
         markPaid: true,
-        paymentChannel: body.channel,
+        paymentChannel: body.channel === 'SSLCommerz' ? 'bKash' : body.channel,
         trxId: body.trxId,
       });
       if (!res.ok) {
-        return NextResponse.json({ error: res.error || 'Failed to settle payment.' }, { status: res.status || 400 });
+        return NextResponse.json(
+          { error: res.error || 'Failed to settle payment.' },
+          { status: res.status || 400 }
+        );
       }
+      await writeAuditLog(db, {
+        req,
+        session,
+        action: 'admission.verify_payment',
+        targetType: 'admission',
+        targetId: body.applicationId,
+        summary: `Verified admission fee payment via ${body.channel || 'manual'} for application ${body.applicationId}`,
+        metadata: { channel: body.channel || 'manual', trxId: body.trxId || '' },
+      });
       return NextResponse.json(res);
     }
 

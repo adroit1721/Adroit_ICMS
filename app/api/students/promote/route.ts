@@ -3,7 +3,7 @@ import { getDb } from '@/lib/server/mongodb';
 import {
   assertTrustedOrigin,
   getSessionFromRequest,
-  isAdminSession,
+  hasAdminRole,
   sanitizeMongoInput,
 } from '@/lib/server/security';
 import { promoteStudentsBetweenAcademicYears } from '@/lib/server/promotion-service';
@@ -15,8 +15,11 @@ export async function POST(req: NextRequest) {
   }
 
   const session = getSessionFromRequest(req);
-  if (!isAdminSession(session)) {
-    return NextResponse.json({ error: 'Admin authentication required.' }, { status: 401 });
+  if (!hasAdminRole(session, ['Admin', 'Institute Manager'])) {
+    return NextResponse.json(
+      { error: 'Admin or Institute Manager authorization required.' },
+      { status: 403 }
+    );
   }
 
   try {

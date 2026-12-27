@@ -6,6 +6,7 @@ import {
   computeAdmissionVerifyToken,
   sanitizeMongoInput,
 } from '@/lib/server/security';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { resolveClassIntakeFees, normalizeDobToIso } from '@/lib/server/admission-billing-service';
 import { normalizeAcademicCycle } from '@/lib/server/promotion-service';
 import { AcademicClass, AdmissionApplication, StudentInvoice } from '@/lib/types';
@@ -13,6 +14,10 @@ import { AcademicClass, AdmissionApplication, StudentInvoice } from '@/lib/types
 export async function POST(req: NextRequest) {
   if (!assertTrustedOrigin(req)) {
     return NextResponse.json({ error: 'Untrusted request origin' }, { status: 403 });
+  }
+  const rl = checkRateLimit(`adm-readmit:${getClientIp(req)}`, 20, 10 * 60_000);
+  if (!rl.allowed) {
+    return rateLimitResponse(rl.retryAfterSeconds);
   }
 
   try {

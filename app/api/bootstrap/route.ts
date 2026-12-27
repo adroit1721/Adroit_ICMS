@@ -10,7 +10,11 @@ export async function GET(req: NextRequest) {
   try {
     const db = await getDb();
     const payload = await buildBootstrapPayload(db, session);
-    return NextResponse.json(payload);
+    return NextResponse.json(payload, {
+      headers: {
+        'Cache-Control': 'private, no-store, max-age=0',
+      },
+    });
   } catch (err) {
     const friendlyError = formatMongoConnectionError(err);
     return NextResponse.json(

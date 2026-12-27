@@ -18,12 +18,20 @@ export interface VerifiedSession {
 
 declare global {
   var __erpSessionFallbackSecret: string | undefined;
+  var __erpPinVaultFallbackSecret: string | undefined;
+  var __erpSecretWarningLogged: boolean | undefined;
 }
 
 function getSessionSecret(): string {
   const envSecret = process.env.SESSION_SECRET?.trim() || process.env.AUTH_SECRET?.trim();
   if (envSecret) return envSecret;
   if (!globalThis.__erpSessionFallbackSecret) {
+    if (process.env.NODE_ENV === 'production' && !globalThis.__erpSecretWarningLogged) {
+      globalThis.__erpSecretWarningLogged = true;
+      console.warn(
+        '[security] SESSION_SECRET is not set. Using an ephemeral runtime secret; configure SESSION_SECRET (32+ random chars) for persistent sessions across restarts.'
+      );
+    }
     globalThis.__erpSessionFallbackSecret = crypto.randomBytes(32).toString('hex');
   }
   return globalThis.__erpSessionFallbackSecret;
@@ -34,13 +42,21 @@ export function hashPassword(plainPassword: string): string {
 }
 
 function getPinVaultKey(): Buffer {
-  const seed =
+  const envSeed =
     process.env.PIN_VAULT_SECRET?.trim() ||
     process.env.SESSION_SECRET?.trim() ||
     process.env.AUTH_SECRET?.trim() ||
-    process.env.MONGODB_URI?.trim() ||
-    'institutional-erp-default-pin-vault-key';
-  return crypto.createHash('sha256').update(seed).digest();
+    process.env.MONGODB_URI?.trim();
+  if (envSeed) {
+    return crypto.createHash('sha256').update(`pin-vault:v1:${envSeed}`).digest();
+  }
+  if (!globalThis.__erpPinVaultFallbackSecret) {
+    globalThis.__erpPinVaultFallbackSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return crypto
+    .createHash('sha256')
+    .update(`pin-vault:v1:${globalThis.__erpPinVaultFallbackSecret}`)
+    .digest();
 }
 
 export function encryptAdminPin(plainPin: string): string {
@@ -252,12 +268,26 @@ export function sanitizeSafeUrl(raw?: string | null): string {
   }
 }
 
+export type AdminRole = 'Admin' | 'Institute Manager' | 'Accountant';
+
 export function isAdminSession(session: VerifiedSession | null): boolean {
   return Boolean(
     session &&
       session.portal === 'admin' &&
       (session.role === 'Admin' || session.role === 'Institute Manager' || session.role === 'Accountant')
   );
+}
+
+export function hasAdminRole(
+  session: VerifiedSession | null,
+  allowedRoles: readonly AdminRole[]
+): boolean {
+  if (!session || session.portal !== 'admin') return false;
+  return allowedRoles.includes(session.role as AdminRole);
+}
+
+export function isSuperAdmin(session: VerifiedSession | null): boolean {
+  return hasAdminRole(session, ['Admin']);
 }
 
 export function computeAdmissionVerifyToken(appId: string, applicationCode: string): string {

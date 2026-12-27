@@ -31,6 +31,7 @@ import { downloadMarksheetAsPdf, printMarksheetDocument } from '@/lib/marksheet-
 import MediaUploadInput from '@/components/admin/MediaUploadInput';
 import MarksheetDocument from '@/components/common/MarksheetDocument';
 import DualCopyPaymentReceiptModal from '@/components/common/DualCopyPaymentReceiptModal';
+import StudentAttendanceTab from '@/components/student/StudentAttendanceTab';
 
 type PaymentGateway = 'bKash' | 'Nagad' | 'Rocket' | 'Bank';
 
@@ -57,7 +58,7 @@ export default function StudentPortalPage() {
       : null;
 
   const [activeTab, setActiveTab] = useState<
-    'transcript' | 'fees' | 'calendar' | 'update-request' | 'security'
+    'transcript' | 'attendance' | 'fees' | 'calendar' | 'update-request' | 'security'
   >('transcript');
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [qrCodeUrl, setQrCodeUrl] = useState('');
@@ -71,6 +72,7 @@ export default function StudentPortalPage() {
   const [gateway, setGateway] = useState<PaymentGateway>('bKash');
   const [trxId, setTrxId] = useState('');
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
   const [receiptInvoice, setReceiptInvoice] = useState<StudentInvoice | null>(null);
 
   // Update Request Form State (derived defaults from student with user overrides)
@@ -246,47 +248,38 @@ export default function StudentPortalPage() {
     const remaining = Math.max(0, inv.totalPayable - inv.paidAmount);
     setAmount(String(remaining > 0 ? remaining : inv.totalPayable));
     setPaymentError(null);
-  };
-
-  const handleGenerateDemoTrx = () => {
-    const prefix =
-      gateway === 'bKash'
-        ? 'BK'
-        : gateway === 'Nagad'
-        ? 'NG'
-        : gateway === 'Rocket'
-        ? 'RK'
-        : 'BNK';
-    const randomNum = Math.floor(1000000000 + Math.random() * 9000000000);
-    setTrxId(`${prefix}-${randomNum}`);
-    setPaymentError(null);
+    setPaymentNotice(null);
   };
 
   const handleCompletePayment = (e: React.FormEvent) => {
     e.preventDefault();
     setPaymentError(null);
+    setPaymentNotice(null);
 
     const parsedAmount = Number(amount);
     if (Number.isNaN(parsedAmount) || parsedAmount <= 0) {
       setPaymentError('Enter a valid payment amount in BDT.');
       return;
     }
-    if (!trxId.trim()) {
-      setPaymentError('Please enter your MFS Transaction ID (TrxID) or generate a demo TrxID.');
+    const cleanTrx = trxId.trim();
+    if (cleanTrx.length < 4) {
+      setPaymentError('Please enter your valid MFS/Bank Transaction ID (at least 4 characters).');
       return;
     }
 
-    const paidInvoice = recordFeePayment({
+    const submittedInvoice = recordFeePayment({
       invoiceId: selectedInvoiceId || undefined,
       studentId: student.id,
       month: feePurpose.trim() || 'Tuition Fee',
       amount: parsedAmount,
       method: gateway,
-      transactionId: trxId.trim(),
+      transactionId: cleanTrx,
     });
 
-    if (paidInvoice) {
-      setReceiptInvoice(paidInvoice);
+    if (submittedInvoice) {
+      setPaymentNotice(
+        `Submitted BDT ${parsedAmount.toLocaleString()} (${gateway} • TrxID: ${cleanTrx}) for verification by the Accounts Office. Status will update to Paid after confirmation.`
+      );
       setSelectedInvoiceId('');
       setTrxId('');
     }
@@ -669,6 +662,17 @@ export default function StudentPortalPage() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('attendance')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'attendance'
+                ? 'bg-primary-container text-on-primary shadow-xs'
+                : 'text-on-surface-variant hover:text-on-surface'
+            }`}
+          >
+            Attendance
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('fees')}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               activeTab === 'fees'
@@ -828,6 +832,8 @@ export default function StudentPortalPage() {
                             className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                               inv.status === 'Paid'
                                 ? 'bg-emerald-100 text-emerald-900'
+                                : inv.status === 'Pending Verification'
+                                ? 'bg-amber-100 text-amber-900 border border-amber-200'
                                 : inv.status === 'Partial'
                                 ? 'bg-amber-100 text-amber-900'
                                 : 'bg-red-100 text-red-900'
@@ -840,6 +846,12 @@ export default function StudentPortalPage() {
                         {inv.transactionId && (
                           <div className="text-[11px] font-mono text-on-surface-variant">
                             {inv.paymentMethod} &bull; TrxID: {inv.transactionId} ({formatDateDDMMYYYY(inv.paymentDate)})
+                          </div>
+                        )}
+                        {inv.status === 'Pending Verification' && (
+                          <div className="text-[11px] text-amber-800 font-medium">
+                            Awaiting Accounts Office verification
+                            {inv.submittedAmount ? ` • Submitted: BDT ${inv.submittedAmount.toLocaleString()}` : ''}
                           </div>
                         )}
                       </div>
@@ -919,6 +931,12 @@ export default function StudentPortalPage() {
                 </div>
               )}
 
+              {paymentNotice && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+                  {paymentNotice}
+                </div>
+              )}
+
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-on-surface block">Fee Purpose / Month *</label>
                 <input
@@ -967,33 +985,33 @@ export default function StudentPortalPage() {
                   <label className="text-xs font-semibold text-on-surface">
                     {gateway} Transaction ID (TrxID) *
                   </label>
-                  <button
-                    type="button"
-                    onClick={handleGenerateDemoTrx}
-                    className="text-[11px] text-primary-container font-semibold hover:underline cursor-pointer"
-                  >
-                    Generate Demo TrxID
-                  </button>
                 </div>
                 <input
                   type="text"
                   required
+                  minLength={4}
                   value={trxId}
                   onChange={(e) => setTrxId(e.target.value)}
-                  placeholder="e.g. BK-9920194821"
+                  placeholder="Enter Transaction ID from your SMS receipt"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-outline-variant/40 bg-surface-container-low text-xs font-mono"
                 />
+                <p className="text-[11px] text-on-surface-variant">
+                  Payments are marked Pending Verification until confirmed by the Accounts Office.
+                </p>
               </div>
 
               <button
                 type="submit"
                 className="w-full py-3 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold shadow-sm transition-colors cursor-pointer"
               >
-                Confirm Payment &amp; Issue Receipt
+                Submit Payment for Verification
               </button>
             </form>
           </div>
         )}
+
+        {/* TAB 1B: MY MONTHLY ATTENDANCE */}
+        {activeTab === 'attendance' && <StudentAttendanceTab />}
 
         {/* TAB 2B: MY WEEKLY ROUTINE & ACADEMIC CALENDAR */}
         {activeTab === 'calendar' && (

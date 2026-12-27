@@ -4,6 +4,7 @@ import { Exam, ExamResultRecord, MarkEntry, Subject } from '@/lib/types';
 import { StoredStudent, ensureSettingsDoc, stripMongoDoc } from '@/lib/server/erp-repository';
 import { compileStudentExamRecord, computeClassAndSectionMeritRanks } from '@/lib/grading-engine';
 import { sanitizeMongoInput } from '@/lib/server/security';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -16,6 +17,10 @@ function normalizeOptionalParam(raw: unknown): string {
 }
 
 export async function POST(req: NextRequest) {
+  const rl = checkRateLimit(`results-lookup:${getClientIp(req)}`, 30, 5 * 60_000);
+  if (!rl.allowed) {
+    return rateLimitResponse(rl.retryAfterSeconds);
+  }
   try {
     const raw = await req.json();
     const body = sanitizeMongoInput(raw) as {

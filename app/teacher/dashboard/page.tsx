@@ -28,6 +28,7 @@ import type { ExcelMarkPreviewRow } from '@/lib/excel-marks';
 import { resolveBrandCrestUrl } from '@/lib/branding';
 import BrandCrest from '@/components/common/BrandCrest';
 import { PWAInstallButton } from '@/components/common/PWAInstallButton';
+import DailyAttendancePanel from '@/components/common/DailyAttendancePanel';
 
 const ImageCropUpload = dynamic(() => import('@/components/admin/ImageCropUpload'), {
   ssr: false,
@@ -43,7 +44,7 @@ const ExcelMarkImportModal = dynamic(
   { ssr: false }
 );
 
-type TeacherPortalTab = 'marks' | 'routine' | 'notices' | 'profile';
+type TeacherPortalTab = 'marks' | 'attendance' | 'routine' | 'notices' | 'profile';
 
 interface TeacherProfilePanelProps {
   teacher: Teacher;
@@ -479,7 +480,13 @@ export default function TeacherDashboardPage() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const tab = new URLSearchParams(window.location.search).get('tab');
-    if (tab === 'marks' || tab === 'routine' || tab === 'notices' || tab === 'profile') {
+    if (
+      tab === 'marks' ||
+      tab === 'attendance' ||
+      tab === 'routine' ||
+      tab === 'notices' ||
+      tab === 'profile'
+    ) {
       setPortalView(tab);
     }
   }, []);
@@ -1115,6 +1122,7 @@ export default function TeacherDashboardPage() {
 
   const navItems: Array<{ id: TeacherPortalTab; label: string; icon: string }> = [
     { id: 'marks', label: 'Marks', icon: 'edit_note' },
+    { id: 'attendance', label: 'Attendance', icon: 'fact_check' },
     { id: 'routine', label: 'Routine', icon: 'schedule' },
     { id: 'notices', label: 'Notices', icon: 'campaign' },
     { id: 'profile', label: 'Profile', icon: 'person' },
@@ -2043,6 +2051,11 @@ export default function TeacherDashboardPage() {
               })()
             )}
           </div>
+        )}
+
+        {/* TAB 1B: DAILY ATTENDANCE */}
+        {portalView === 'attendance' && (
+          <DailyAttendancePanel mode="teacher" teacher={currentTeacher} />
         )}
 
         {/* TAB 2: CLASS ROUTINE */}

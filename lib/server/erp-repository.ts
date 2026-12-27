@@ -327,15 +327,31 @@ export async function buildBootstrapPayload(db: Db, session: VerifiedSession | n
   let adminUsers: AdminUserAccount[] = [];
   let publishedResults: ExamResultRecord[] = [];
 
-  if (adminAuth) {
+  if (adminAuth && session?.role === 'Accountant') {
+    const [rawTeachers, rawStudents, rawAdmissions, rawInvoices] = await Promise.all([
+      db.collection<StoredTeacher>(COLLECTIONS.TEACHERS).find({}).toArray(),
+      db.collection<StoredStudent>(COLLECTIONS.STUDENTS).find({}).toArray(),
+      db.collection<AdmissionApplication>(COLLECTIONS.ADMISSIONS).find({}).toArray(),
+      db.collection<StudentInvoice>(COLLECTIONS.INVOICES).find({}).sort({ paymentDate: -1, invoiceNo: -1 }).toArray(),
+    ]);
+
+    teachers = rawTeachers.map((t) => sanitizeTeacherOut(t, 'public'));
+    students = rawStudents.map((s) => sanitizeStudentOut(s, 'admin'));
+    admissions = rawAdmissions.map((a) => stripMongoDoc(a as unknown as Record<string, unknown>) as unknown as AdmissionApplication);
+    exams = rawExams.map((e) => ({
+      ...stripMongoDoc(e as unknown as Record<string, unknown>),
+      savedTabulation: undefined,
+    }) as unknown as Exam);
+    invoices = rawInvoices.map((i) => stripMongoDoc(i as unknown as Record<string, unknown>) as unknown as StudentInvoice);
+  } else if (adminAuth) {
     const [rawTeachers, rawStudents, rawAdmissions, rawMarks, rawInvoices, rawSmsLogs, rawAdmins, rawPubResults] =
       await Promise.all([
         db.collection<StoredTeacher>(COLLECTIONS.TEACHERS).find({}).toArray(),
         db.collection<StoredStudent>(COLLECTIONS.STUDENTS).find({}).toArray(),
         db.collection<AdmissionApplication>(COLLECTIONS.ADMISSIONS).find({}).toArray(),
         db.collection<MarkEntry>(COLLECTIONS.MARK_ENTRIES).find({}).toArray(),
-        db.collection<StudentInvoice>(COLLECTIONS.INVOICES).find({}).toArray(),
-        db.collection<SmsLog>(COLLECTIONS.SMS_LOGS).find({}).sort({ id: -1 }).toArray(),
+        db.collection<StudentInvoice>(COLLECTIONS.INVOICES).find({}).sort({ paymentDate: -1, invoiceNo: -1 }).toArray(),
+        db.collection<SmsLog>(COLLECTIONS.SMS_LOGS).find({}).sort({ sentAt: -1, id: -1 }).limit(200).toArray(),
         db.collection<StoredAdminUser>(COLLECTIONS.ADMIN_USERS).find({}).toArray(),
         db.collection<ExamResultRecord>(COLLECTIONS.PUBLISHED_RESULTS).find({}).toArray(),
       ]);
@@ -379,7 +395,10 @@ export async function buildBootstrapPayload(db: Db, session: VerifiedSession | n
 
     teachers = rawTeachers.map((t) => sanitizeTeacherOut(t, t.id === session.userId ? 'self' : 'public'));
     students = rawStudents.map((s) => sanitizeStudentOut(s, 'teacher'));
-    exams = rawExams.map((e) => stripMongoDoc(e as unknown as Record<string, unknown>) as unknown as Exam);
+    exams = rawExams.map((e) => ({
+      ...stripMongoDoc(e as unknown as Record<string, unknown>),
+      savedTabulation: undefined,
+    }) as unknown as Exam);
     markEntries = rawMarks.map((m) => stripMongoDoc(m as unknown as Record<string, unknown>) as unknown as MarkEntry);
   } else if (studentAuth && session) {
     const [selfStudent, rawTeachers, rawMarks, rawInvoices, rawPubResults] = await Promise.all([
@@ -394,27 +413,46 @@ export async function buildBootstrapPayload(db: Db, session: VerifiedSession | n
     teachers = rawTeachers.map((t) => sanitizeTeacherOut(t, 'public'));
     exams = rawExams
       .filter((e) => e.status === 'Published')
-      .map((e) => stripMongoDoc(e as unknown as Record<string, unknown>) as unknown as Exam);
+      .map((e) => {
+        const clean = stripMongoDoc(e as unknown as Record<string, unknown>) as unknown as Exam;
+        const ownSavedRecords = clean.savedTabulation?.records
+          ? clean.savedTabulation.records.filter((r) => r.studentId === session.userId)
+          : [];
+        return {
+          ...clean,
+          examinerAssignments: undefined,
+          savedTabulation: clean.savedTabulation
+            ? { ...clean.savedTabulation, records: ownSavedRecords }
+            : undefined,
+        };
+      });
     markEntries = rawMarks.map((m) => stripMongoDoc(m as unknown as Record<string, unknown>) as unknown as MarkEntry);
     invoices = rawInvoices.map((i) => stripMongoDoc(i as unknown as Record<string, unknown>) as unknown as StudentInvoice);
     publishedResults = rawPubResults.map((r) => stripMongoDoc(r as unknown as Record<string, unknown>) as unknown as ExamResultRecord);
   } else {
-    // Public unauthenticated scope: only non-sensitive public portal data
-    const [rawTeachers, rawAlumni, rawPubResults] = await Promise.all([
+    // Public unauthenticated scope: only non-sensitive public portal data (no full tabulation blobs)
+    const [rawTeachers, rawAlumni] = await Promise.all([
       db.collection<StoredTeacher>(COLLECTIONS.TEACHERS).find({}).toArray(),
       db.collection<StoredStudent>(COLLECTIONS.STUDENTS).find({ status: 'Alumni' }).toArray(),
-      db.collection<ExamResultRecord>(COLLECTIONS.PUBLISHED_RESULTS).find({}).toArray(),
     ]);
 
     teachers = rawTeachers.map((t) => sanitizeTeacherOut(t, 'public'));
     students = rawAlumni.map((s) => sanitizeStudentOut(s, 'alumni-public'));
     exams = rawExams
       .filter((e) => e.status === 'Published')
-      .map((e) => ({
-        ...stripMongoDoc(e as unknown as Record<string, unknown>),
-        examinerAssignments: undefined,
-      }) as unknown as Exam);
-    publishedResults = rawPubResults.map((r) => stripMongoDoc(r as unknown as Record<string, unknown>) as unknown as ExamResultRecord);
+      .map((e) => {
+        const derivedTargets =
+          Array.isArray(e.targetClasses) && e.targetClasses.length > 0
+            ? e.targetClasses
+            : Array.from(new Set((e.savedTabulation?.records || []).map((r) => r.className).filter(Boolean)));
+        return {
+          ...stripMongoDoc(e as unknown as Record<string, unknown>),
+          targetClasses: derivedTargets,
+          examinerAssignments: undefined,
+          savedTabulation: undefined,
+        } as unknown as Exam;
+      });
+    publishedResults = [];
   }
 
   // Compute live accurate stats dynamically if CMS stats haven't been customized manually or alongside CMS

@@ -9,6 +9,8 @@ import {
   verifyPassword,
 } from '@/lib/server/security';
 import { StoredStudent } from '@/lib/server/erp-repository';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { writeAuditLog } from '@/lib/server/audit-log';
 import { AcademicClass } from '@/lib/types';
 
 function escapeRegex(value: string): string {
@@ -82,6 +84,23 @@ export async function POST(req: NextRequest) {
         ? parseInt(rollRaw.trim(), 10)
         : NaN;
 
+    const clientIp = getClientIp(req);
+    const ipLimit = checkRateLimit(`student-login-ip:${clientIp}`, 25, 15 * 60_000);
+    if (!ipLimit.allowed) {
+      return rateLimitResponse(
+        ipLimit.retryAfterSeconds,
+        `Too many sign-in attempts from this network. Please wait ${ipLimit.retryAfterSeconds}s.`
+      );
+    }
+    const acctKey = `${clientIp}:${(studentIdInput || `${classInput}-${sectionInput}-${numericRoll}`).toLowerCase()}`;
+    const acctLimit = checkRateLimit(`student-login:${acctKey}`, 10, 15 * 60_000);
+    if (!acctLimit.allowed) {
+      return rateLimitResponse(
+        acctLimit.retryAfterSeconds,
+        `Too many failed attempts for this student account. Please wait ${acctLimit.retryAfterSeconds}s.`
+      );
+    }
+
     const db = await getDb();
     const studentsCol = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
     let found: StoredStudent | null = null;
@@ -142,6 +161,14 @@ export async function POST(req: NextRequest) {
 
     const storedHash = found.passwordHash || found.password;
     if (!storedHash || !verifyPassword(password, storedHash)) {
+      await writeAuditLog(db, {
+        req,
+        action: 'auth.student_login_failed',
+        targetType: 'student',
+        targetId: found.id,
+        summary: `Failed student login for "${found.systemId || found.fullName}"`,
+        actorOverride: { portal: 'student', id: found.id, name: found.fullName, role: 'Student' },
+      });
       return NextResponse.json(
         { error: 'Incorrect 6-digit password. Please contact the Registrar for a reset.' },
         { status: 401 }
@@ -161,6 +188,14 @@ export async function POST(req: NextRequest) {
       username: found.fullName,
       role: 'Student' as const,
     };
+    await writeAuditLog(db, {
+      req,
+      action: 'auth.student_login_success',
+      targetType: 'student',
+      targetId: found.id,
+      summary: `Student "${found.fullName}" (${found.systemId}) signed in`,
+      actorOverride: { portal: 'student', id: found.id, name: found.fullName, role: 'Student' },
+    });
     const token = signSessionToken(sessionPayload);
     const res = NextResponse.json({
       ok: true,

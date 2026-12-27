@@ -7,6 +7,7 @@ import {
   sanitizeMongoInput,
   verifyAdmissionVerifyToken,
 } from '@/lib/server/security';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { normalizeDobToIso } from '@/lib/server/admission-billing-service';
 import { normalizeCycleKey } from '@/lib/academic-helpers';
 import { normalizeBdMobileInput } from '@/lib/student-schema';
@@ -15,6 +16,10 @@ import { AdmissionApplication, StudentInvoice } from '@/lib/types';
 export async function POST(req: NextRequest) {
   if (!assertTrustedOrigin(req)) {
     return NextResponse.json({ error: 'Untrusted request origin' }, { status: 403 });
+  }
+  const rl = checkRateLimit(`adm-track:${getClientIp(req)}`, 20, 10 * 60_000);
+  if (!rl.allowed) {
+    return rateLimitResponse(rl.retryAfterSeconds);
   }
 
   try {
@@ -44,7 +49,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (lookupMode === 'track' && !phoneInput && !dobInput && !verifyTokenInput) {
+    if (!phoneInput && !dobInput && !verifyTokenInput) {
       return NextResponse.json(
         { error: 'Application ID and Guardian Mobile OR Date of Birth are required.' },
         { status: 400 }
@@ -99,7 +104,7 @@ export async function POST(req: NextRequest) {
           (app.qrToken && app.qrToken.toLowerCase() === verifyTokenInput.toLowerCase()))
     );
 
-    if (lookupMode === 'track' && !qrTokenOk) {
+    if (!qrTokenOk) {
       const phoneOk = Boolean(phoneInput && appPhones.includes(phoneInput));
       const dobOk = Boolean(dobInput && appDob && appDob === dobInput);
       if (!phoneOk && !dobOk) {
@@ -161,7 +166,7 @@ export async function POST(req: NextRequest) {
       : undefined;
 
     if (lookupMode === 'admit-card' && !isPaid) {
-      // Return only safe non-PII payment/application summary when unpaid without second factor
+      // Return only safe non-PII payment/application summary when unpaid
       return NextResponse.json({
         ok: true,
         admitCardEligible: false,

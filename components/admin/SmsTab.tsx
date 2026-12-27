@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useERPStore } from '@/lib/store';
 import { deduplicateClassesByName } from '@/lib/academic-helpers';
 
@@ -10,7 +10,7 @@ export default function SmsTab() {
 }
 
 function SmsTabInner() {
-  const { state, updateSmsConfig, sendSmsBroadcast } = useERPStore();
+  const { state, updateSmsConfig, refreshFromServer } = useERPStore();
   const { smsConfig, smsLogs, students, invoices, academicClasses, cmsConfig } = state;
 
   const [provider, setProvider] = useState(smsConfig.provider);
@@ -23,7 +23,37 @@ function SmsTabInner() {
   const [message, setMessage] = useState(
     'Dear Guardian, please check the Student Portal for updated Term Examination schedules and academic circulars.'
   );
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [logPage, setLogPage] = useState(1);
+  const LOGS_PER_PAGE = 20;
+  const totalLogPages = Math.max(1, Math.ceil(smsLogs.length / LOGS_PER_PAGE));
+  const safeLogPage = Math.min(logPage, totalLogPages);
+  const pagedSmsLogs = smsLogs.slice(
+    (safeLogPage - 1) * LOGS_PER_PAGE,
+    safeLogPage * LOGS_PER_PAGE
+  );
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'warn' | 'error'; text: string } | null>(null);
+  const [sending, setSending] = useState(false);
+  const [testPhone, setTestPhone] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [gatewayStatus, setGatewayStatus] = useState<{
+    provider: string;
+    liveConfigured: boolean;
+    mode: 'live' | 'not-configured';
+    missingEnvVars: string[];
+  } | null>(null);
+
+  const loadGatewayStatus = () => {
+    fetch('/api/admin/sms-send', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ok && d.gateway) setGatewayStatus(d.gateway);
+      })
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    loadGatewayStatus();
+  }, []);
 
   const unpaidCount = invoices.filter((i) => i.status !== 'Paid').length;
 
@@ -49,6 +79,11 @@ function SmsTabInner() {
     }
   };
 
+  const showNotice = (kind: 'success' | 'warn' | 'error', text: string) => {
+    setFeedback({ kind, text });
+    setTimeout(() => setFeedback(null), 5000);
+  };
+
   const handleSaveGateway = (e: React.FormEvent) => {
     e.preventDefault();
     updateSmsConfig({
@@ -58,17 +93,106 @@ function SmsTabInner() {
       autoResultSms,
       autoFeeReceiptSms,
     });
-    setFeedback('SMS gateway settings and automated triggers saved.');
-    setTimeout(() => setFeedback(null), 3200);
+    showNotice('success', 'SMS gateway settings and automated triggers saved.');
+    setTimeout(() => loadGatewayStatus(), 600);
   };
 
-  const handleSendBroadcast = (e: React.FormEvent) => {
+  const handleSendBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     const est = getEstimatedRecipients();
-    if (!message.trim() || est.count === 0) return;
-    sendSmsBroadcast(est.label, est.count, message.trim());
-    setFeedback(`Dispatched SMS broadcast to ${est.count} recipient(s) in "${est.label}".`);
-    setTimeout(() => setFeedback(null), 3200);
+    if (!message.trim() || est.count === 0 || sending) return;
+    setSending(true);
+    try {
+      const res = await fetch('/api/admin/sms-send', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'erp-client',
+        },
+        body: JSON.stringify({
+          action: 'broadcast',
+          targetGroup,
+          message: message.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        result?: {
+          status: string;
+          deliveredCount: number;
+          attemptedCount: number;
+          errorSummary?: string;
+        };
+      };
+      if (!res.ok || !data.ok) {
+        showNotice('error', data.error || 'Failed to dispatch SMS broadcast.');
+        return;
+      }
+      await refreshFromServer();
+      const status = data.result?.status || 'Queued';
+      if (status === 'Delivered') {
+        showNotice(
+          'success',
+          `Delivered to ${data.result?.deliveredCount}/${data.result?.attemptedCount} recipient(s) in "${est.label}".`
+        );
+      } else if (status === 'Not Configured') {
+        showNotice(
+          'warn',
+          `Logged as Not Configured — ${data.result?.errorSummary || 'add SMS gateway credentials to server environment to send live SMS.'}`
+        );
+      } else {
+        showNotice(
+          'warn',
+          `Broadcast finished with status "${status}" (${data.result?.deliveredCount || 0}/${data.result?.attemptedCount || 0} delivered). ${data.result?.errorSummary || ''}`
+        );
+      }
+    } catch {
+      showNotice('error', 'Network error while reaching SMS dispatch service.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendTestSms = async () => {
+    if (!testPhone.trim() || testing) return;
+    setTesting(true);
+    try {
+      const res = await fetch('/api/admin/sms-send', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'erp-client',
+        },
+        body: JSON.stringify({
+          action: 'test',
+          phone: testPhone.trim(),
+          message: `${cmsConfig.schoolName}: Test SMS connection check.`,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        result?: { status: string; errorSummary?: string };
+      };
+      if (!res.ok || !data.ok) {
+        showNotice('error', data.error || 'Test SMS request failed.');
+        return;
+      }
+      await refreshFromServer();
+      const st = data.result?.status || 'Queued';
+      if (st === 'Delivered') {
+        showNotice('success', `Test SMS delivered to ${testPhone.trim()}.`);
+      } else {
+        showNotice('warn', `Test SMS status: ${st}. ${data.result?.errorSummary || ''}`);
+      }
+    } catch {
+      showNotice('error', 'Network error while sending test SMS.');
+    } finally {
+      setTesting(false);
+    }
   };
 
   return (
@@ -85,10 +209,36 @@ function SmsTabInner() {
         </p>
       </div>
 
+      {gatewayStatus && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-3 ${
+            gatewayStatus.liveConfigured
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <span>
+            {gatewayStatus.liveConfigured
+              ? `Live SMS gateway ready (${gatewayStatus.provider}). Messages will be dispatched over HTTPS.`
+              : `SMS gateway not configured for live delivery (${gatewayStatus.provider}). Missing server env: ${gatewayStatus.missingEnvVars.join(', ')}.`}
+          </span>
+        </div>
+      )}
+
       {feedback && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center gap-2">
-          <span className="material-symbols-outlined text-[18px]">check_circle</span>
-          <span>{feedback}</span>
+        <div
+          className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+            feedback.kind === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : feedback.kind === 'warn'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-red-50 border-red-200 text-red-900'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[18px]">
+            {feedback.kind === 'success' ? 'check_circle' : 'info'}
+          </span>
+          <span>{feedback.text}</span>
         </div>
       )}
 
@@ -161,11 +311,13 @@ function SmsTabInner() {
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={getEstimatedRecipients().count === 0}
+              disabled={getEstimatedRecipients().count === 0 || sending}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary-container hover:bg-primary disabled:opacity-50 text-on-primary text-xs font-bold shadow-sm cursor-pointer"
             >
               <span className="material-symbols-outlined text-[18px]">send</span>
-              Dispatch SMS to {getEstimatedRecipients().count} Recipient(s)
+              {sending
+                ? 'Dispatching...'
+                : `Dispatch SMS to ${getEstimatedRecipients().count} Recipient(s)`}
             </button>
           </div>
         </form>
@@ -238,6 +390,29 @@ function SmsTabInner() {
           >
             Save Gateway Configuration
           </button>
+
+          <div className="pt-3 border-t border-outline-variant/20 space-y-2">
+            <label className="block font-semibold text-on-surface-variant">
+              Send Test SMS (Verify Connection)
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={testPhone}
+                onChange={(e) => setTestPhone(e.target.value)}
+                placeholder="01XXXXXXXXX"
+                className="flex-1 px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono"
+              />
+              <button
+                type="button"
+                disabled={testing || !testPhone.trim()}
+                onClick={handleSendTestSms}
+                className="px-3.5 py-2 rounded-xl bg-surface-container hover:bg-surface-container-high font-bold text-on-surface disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                {testing ? 'Sending...' : 'Test'}
+              </button>
+            </div>
+          </div>
         </form>
       </div>
 
@@ -258,7 +433,7 @@ function SmsTabInner() {
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant/15">
-              {smsLogs.map((log) => (
+              {pagedSmsLogs.map((log) => (
                 <tr key={log.id} className="hover:bg-surface-container-low/40">
                   <td className="py-3 px-4 font-mono tabular-nums text-on-surface-variant whitespace-nowrap">
                     {log.sentAt}
@@ -266,12 +441,60 @@ function SmsTabInner() {
                   <td className="py-3 px-4 font-semibold text-on-surface">{log.recipientGroup}</td>
                   <td className="py-3 px-4 text-center font-mono font-bold tabular-nums">{log.recipientCount}</td>
                   <td className="py-3 px-4 text-on-surface-variant max-w-md">{log.message}</td>
-                  <td className="py-3 px-4 text-right font-semibold text-emerald-800">{log.status}</td>
+                  <td className="py-3 px-4 text-right">
+                    <span
+                      className={`inline-flex px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                        log.status === 'Delivered'
+                          ? 'bg-emerald-100 text-emerald-900'
+                          : log.status === 'Failed'
+                          ? 'bg-red-100 text-red-900'
+                          : log.status === 'Not Configured'
+                          ? 'bg-slate-100 text-slate-800'
+                          : 'bg-amber-100 text-amber-900'
+                      }`}
+                    >
+                      {log.status}
+                    </span>
+                    {log.errorSummary && (
+                      <div className="text-[10px] text-on-surface-variant mt-0.5 max-w-[200px] ml-auto truncate" title={log.errorSummary}>
+                        {log.errorSummary}
+                      </div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        {smsLogs.length > LOGS_PER_PAGE && (
+          <div className="flex items-center justify-between px-4 py-3 border-t border-outline-variant/20 bg-surface-container-low/50 text-xs text-on-surface-variant">
+            <span>
+              Showing {(safeLogPage - 1) * LOGS_PER_PAGE + 1}–
+              {Math.min(safeLogPage * LOGS_PER_PAGE, smsLogs.length)} of {smsLogs.length} logs
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safeLogPage <= 1}
+                onClick={() => setLogPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1 rounded-lg border border-outline-variant/40 bg-white text-on-surface font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                Previous
+              </button>
+              <span className="font-mono font-semibold text-on-surface">
+                {safeLogPage} / {totalLogPages}
+              </span>
+              <button
+                type="button"
+                disabled={safeLogPage >= totalLogPages}
+                onClick={() => setLogPage((p) => Math.min(totalLogPages, p + 1))}
+                className="px-3 py-1 rounded-lg border border-outline-variant/40 bg-white text-on-surface font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
