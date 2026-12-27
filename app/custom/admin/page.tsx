@@ -42,7 +42,7 @@ export default function CustomAdminPage() {
   }
 
   return (
-    <div className="bg-background font-body-md text-on-surface antialiased selection:bg-primary-fixed selection:text-on-primary-fixed min-h-screen relative">
+    <div className="bg-background font-body-md text-on-surface antialiased selection:bg-primary-fixed selection:text-on-primary-fixed min-h-screen relative overflow-x-hidden">
       {/* Dynamic Atmospheric Blurred Glow Underlay */}
       <div className="fixed inset-0 pointer-events-none -z-10 overflow-hidden no-print">
         <div className="absolute -top-32 left-1/3 w-[550px] h-[550px] bg-secondary-fixed/20 rounded-full blur-[140px]" />

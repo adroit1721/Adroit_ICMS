@@ -134,7 +134,7 @@ export default function SiteLoaderOverlay() {
     const failsafeTimer = isTeacherDashboard
       ? window.setTimeout(() => {
           setFailsafeElapsed(true);
-        }, 9000)
+        }, 3500)
       : null;
 
     return () => {

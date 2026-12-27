@@ -286,7 +286,10 @@ export default function DailyAttendancePanel({ mode, teacher }: DailyAttendanceP
         sectionName: selectedSection,
         shift: selectedShift,
       });
-      const res = await fetch(`/api/attendance?${qs.toString()}`, { cache: 'no-store' });
+      const res = await fetch(`/api/attendance?${qs.toString()}`, {
+        cache: 'no-store',
+        credentials: 'include',
+      });
       const data = await res.json();
       if (!res.ok) {
         setSheetError(data.error || 'Could not load attendance sheet.');
@@ -342,7 +345,10 @@ export default function DailyAttendancePanel({ mode, teacher }: DailyAttendanceP
         sectionName: selectedSection,
         shift: selectedShift,
       });
-      const res = await fetch(`/api/attendance?${qs.toString()}`, { cache: 'no-store' });
+      const res = await fetch(`/api/attendance?${qs.toString()}`, {
+        cache: 'no-store',
+        credentials: 'include',
+      });
       const data = await res.json();
       if (!res.ok) {
         setMonthlyError(data.error || 'Could not load monthly report.');
@@ -417,7 +423,11 @@ export default function DailyAttendancePanel({ mode, teacher }: DailyAttendanceP
 
       const res = await fetch('/api/attendance', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'erp-client',
+        },
         body: JSON.stringify({
           date: effectiveDate,
           className: selectedClassName,
@@ -794,90 +804,168 @@ export default function DailyAttendancePanel({ mode, teacher }: DailyAttendanceP
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-surface-container-low/70 border-b border-outline-variant/20 text-[10px] uppercase tracking-wider text-on-surface-variant font-bold">
-                      <th className="px-4 py-3 w-16">Roll</th>
-                      <th className="px-4 py-3">Student</th>
-                      <th className="px-4 py-3 w-56">Status</th>
-                      <th className="px-4 py-3 min-w-[180px]">Remark (Optional)</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-outline-variant/15">
-                    {visibleStudents.map((s) => {
-                      const current = statusMap[s.id] || 'P';
-                      return (
-                        <tr
-                          key={s.id}
-                          className={
-                            current === 'A'
-                              ? 'bg-rose-50/40'
-                              : current === 'L'
-                              ? 'bg-amber-50/30'
-                              : current === 'LV'
-                              ? 'bg-sky-50/30'
-                              : 'hover:bg-surface-container-low/30'
-                          }
-                        >
-                          <td className="px-4 py-3 font-mono font-bold text-on-surface tabular-nums">
-                            {s.rollNumber || '—'}
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="font-bold text-on-surface">{s.fullName}</div>
-                            {s.banglaName && (
-                              <div className="text-[11px] text-on-surface-variant">
-                                {s.banglaName}
+              <>
+                {/* Mobile Touch-Friendly Roll Call Cards */}
+                <div className="md:hidden divide-y divide-outline-variant/15">
+                  {visibleStudents.map((s) => {
+                    const current = statusMap[s.id] || 'P';
+                    return (
+                      <div
+                        key={s.id}
+                        className={`p-4 space-y-3 transition-colors ${
+                          current === 'A'
+                            ? 'bg-rose-50/45'
+                            : current === 'L'
+                            ? 'bg-amber-50/35'
+                            : current === 'LV'
+                            ? 'bg-sky-50/35'
+                            : 'bg-white'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-on-surface leading-snug">
+                              {s.fullName}
+                            </p>
+                            <p className="text-xs text-on-surface-variant tabular-nums mt-0.5">
+                              Roll {s.rollNumber || '—'}
+                              {s.banglaName ? ` · ${s.banglaName}` : ''}
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-semibold text-on-surface-variant shrink-0">
+                            {STATUS_META[current].label}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-4 gap-2">
+                          {(['P', 'A', 'L', 'LV'] as AttendanceStatus[]).map((code) => {
+                            const active = current === code;
+                            return (
+                              <button
+                                key={code}
+                                type="button"
+                                onClick={() =>
+                                  setStatusMap((prev) => ({ ...prev, [s.id]: code }))
+                                }
+                                className={`min-h-[44px] rounded-xl border text-xs font-bold transition-all cursor-pointer active:scale-[0.98] ${
+                                  active
+                                    ? STATUS_META[code].activeCls
+                                    : 'bg-surface-container-low/40 text-on-surface border-outline-variant/30'
+                                }`}
+                              >
+                                {code}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {(current !== 'P' || Boolean(remarkMap[s.id])) && (
+                          <input
+                            type="text"
+                            value={remarkMap[s.id] || ''}
+                            onChange={(e) =>
+                              setRemarkMap((prev) => ({ ...prev, [s.id]: e.target.value }))
+                            }
+                            placeholder="Optional remark (e.g. Fever, Traffic)..."
+                            maxLength={140}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-outline-variant/35 text-xs"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-surface-container-low/70 border-b border-outline-variant/20 text-[10px] uppercase tracking-wider text-on-surface-variant font-bold">
+                        <th className="px-4 py-3 w-16">Roll</th>
+                        <th className="px-4 py-3">Student</th>
+                        <th className="px-4 py-3 w-56">Status</th>
+                        <th className="px-4 py-3 min-w-[180px]">Remark (Optional)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-outline-variant/15">
+                      {visibleStudents.map((s) => {
+                        const current = statusMap[s.id] || 'P';
+                        return (
+                          <tr
+                            key={s.id}
+                            className={
+                              current === 'A'
+                                ? 'bg-rose-50/40'
+                                : current === 'L'
+                                ? 'bg-amber-50/30'
+                                : current === 'LV'
+                                ? 'bg-sky-50/30'
+                                : 'hover:bg-surface-container-low/30'
+                            }
+                          >
+                            <td className="px-4 py-3 font-mono font-bold text-on-surface tabular-nums">
+                              {s.rollNumber || '—'}
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-bold text-on-surface">{s.fullName}</div>
+                              {s.banglaName && (
+                                <div className="text-[11px] text-on-surface-variant">
+                                  {s.banglaName}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="inline-flex items-center gap-1">
+                                {(['P', 'A', 'L', 'LV'] as AttendanceStatus[]).map((code) => {
+                                  const active = current === code;
+                                  return (
+                                    <button
+                                      key={code}
+                                      type="button"
+                                      title={STATUS_META[code].label}
+                                      onClick={() =>
+                                        setStatusMap((prev) => ({ ...prev, [s.id]: code }))
+                                      }
+                                      className={`w-9 h-8 rounded-lg border text-[11px] font-bold transition-all cursor-pointer ${
+                                        active
+                                          ? STATUS_META[code].activeCls
+                                          : 'bg-white text-on-surface-variant border-outline-variant/40 hover:bg-surface-container-low'
+                                      }`}
+                                    >
+                                      {code}
+                                    </button>
+                                  );
+                                })}
                               </div>
-                            )}
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="inline-flex items-center gap-1">
-                              {(['P', 'A', 'L', 'LV'] as AttendanceStatus[]).map((code) => {
-                                const active = current === code;
-                                return (
-                                  <button
-                                    key={code}
-                                    type="button"
-                                    title={STATUS_META[code].label}
-                                    onClick={() =>
-                                      setStatusMap((prev) => ({ ...prev, [s.id]: code }))
-                                    }
-                                    className={`w-9 h-8 rounded-lg border text-[11px] font-bold transition-all cursor-pointer ${
-                                      active
-                                        ? STATUS_META[code].activeCls
-                                        : 'bg-white text-on-surface-variant border-outline-variant/40 hover:bg-surface-container-low'
-                                    }`}
-                                  >
-                                    {code}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <input
-                              type="text"
-                              value={remarkMap[s.id] || ''}
-                              onChange={(e) =>
-                                setRemarkMap((prev) => ({ ...prev, [s.id]: e.target.value }))
-                              }
-                              placeholder="e.g. Fever, Traffic..."
-                              maxLength={140}
-                              className="w-full px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 text-xs"
-                            />
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <input
+                                type="text"
+                                value={remarkMap[s.id] || ''}
+                                onChange={(e) =>
+                                  setRemarkMap((prev) => ({ ...prev, [s.id]: e.target.value }))
+                                }
+                                placeholder="e.g. Fever, Traffic..."
+                                maxLength={140}
+                                className="w-full px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 text-xs"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
 
-            {/* Save Footer */}
+            {/* Save Footer (Sticky above bottom nav on mobile/tablet) */}
             {sheetStudents.length > 0 && (
-              <div className="p-4 border-t border-outline-variant/20 bg-surface-container-low/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div
+                className={`${
+                  mode === 'teacher' ? 'sticky bottom-[70px] lg:static' : 'sticky bottom-0 md:static'
+                } z-20 p-4 border-t border-outline-variant/20 bg-white/95 md:bg-surface-container-low/40 backdrop-blur-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3`}
+              >
                 <label className="inline-flex items-center gap-2 text-xs font-semibold text-on-surface cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -886,7 +974,7 @@ export default function DailyAttendancePanel({ mode, teacher }: DailyAttendanceP
                     disabled={counts.absent === 0}
                     className="w-4 h-4 rounded accent-primary-container"
                   />
-                  <MessageSquare className="w-3.5 h-3.5 text-primary-container" />
+                  <MessageSquare className="w-3.5 h-3.5 text-primary-container shrink-0" />
                   <span>
                     Send SMS to absent guardians ({counts.absent} absent)
                   </span>
@@ -896,7 +984,7 @@ export default function DailyAttendancePanel({ mode, teacher }: DailyAttendanceP
                   type="button"
                   onClick={handleSave}
                   disabled={saving}
-                  className="px-5 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-60"
+                  className="min-h-[44px] sm:min-h-0 px-5 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-60"
                 >
                   {saving ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -968,66 +1056,103 @@ export default function DailyAttendancePanel({ mode, teacher }: DailyAttendanceP
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-surface-container-low/70 border-b border-outline-variant/20 text-[10px] uppercase tracking-wider text-on-surface-variant font-bold">
-                      <th className="px-4 py-3 w-16">Roll</th>
-                      <th className="px-4 py-3">Student Name</th>
-                      <th className="px-3 py-3 text-center text-emerald-700">Present</th>
-                      <th className="px-3 py-3 text-center text-rose-700">Absent</th>
-                      <th className="px-3 py-3 text-center text-amber-800">Late</th>
-                      <th className="px-3 py-3 text-center text-sky-700">Leave</th>
-                      <th className="px-3 py-3 text-center">Days</th>
-                      <th className="px-4 py-3 text-right">Attendance %</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-outline-variant/15">
-                    {monthlyRows.map((r) => {
-                      const pctCls =
-                        r.totalRecorded === 0
-                          ? 'text-on-surface-variant bg-surface-container-low'
-                          : r.percentage >= 85
-                          ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
-                          : r.percentage >= 70
-                          ? 'text-amber-900 bg-amber-50 border-amber-200'
-                          : 'text-rose-800 bg-rose-50 border-rose-200';
-                      return (
-                        <tr key={r.studentId} className="hover:bg-surface-container-low/30">
-                          <td className="px-4 py-2.5 font-mono font-bold tabular-nums">
-                            {r.rollNumber || '—'}
-                          </td>
-                          <td className="px-4 py-2.5 font-semibold text-on-surface">
+              <>
+                {/* Mobile Monthly Summary Cards */}
+                <div className="md:hidden divide-y divide-outline-variant/15">
+                  {monthlyRows.map((r) => {
+                    const rateTone =
+                      r.totalRecorded === 0
+                        ? 'text-on-surface-variant'
+                        : r.percentage >= 85
+                        ? 'text-emerald-700'
+                        : r.percentage >= 70
+                        ? 'text-amber-700'
+                        : 'text-rose-700';
+                    return (
+                      <div key={r.studentId} className="p-4 flex items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-sm font-bold text-on-surface truncate">
                             {r.fullName}
-                          </td>
-                          <td className="px-3 py-2.5 text-center font-bold text-emerald-700 tabular-nums">
-                            {r.present}
-                          </td>
-                          <td className="px-3 py-2.5 text-center font-bold text-rose-700 tabular-nums">
-                            {r.absent}
-                          </td>
-                          <td className="px-3 py-2.5 text-center font-bold text-amber-800 tabular-nums">
-                            {r.late}
-                          </td>
-                          <td className="px-3 py-2.5 text-center font-bold text-sky-700 tabular-nums">
-                            {r.leave}
-                          </td>
-                          <td className="px-3 py-2.5 text-center text-on-surface-variant tabular-nums">
-                            {r.totalRecorded}
-                          </td>
-                          <td className="px-4 py-2.5 text-right">
-                            <span
-                              className={`inline-block px-2.5 py-0.5 rounded-lg border text-[11px] font-bold tabular-nums ${pctCls}`}
-                            >
-                              {r.totalRecorded > 0 ? `${r.percentage}%` : '—'}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          </p>
+                          <p className="text-xs text-on-surface-variant tabular-nums">
+                            Roll {r.rollNumber || '—'} · P {r.present} · A {r.absent} · L {r.late} · LV {r.leave}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className={`text-base font-bold tabular-nums ${rateTone}`}>
+                            {r.totalRecorded > 0 ? `${r.percentage}%` : '—'}
+                          </div>
+                          <div className="text-[11px] text-on-surface-variant tabular-nums">
+                            {r.totalRecorded}d
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Monthly Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-surface-container-low/70 border-b border-outline-variant/20 text-[10px] uppercase tracking-wider text-on-surface-variant font-bold">
+                        <th className="px-4 py-3 w-16">Roll</th>
+                        <th className="px-4 py-3">Student Name</th>
+                        <th className="px-3 py-3 text-center text-emerald-700">Present</th>
+                        <th className="px-3 py-3 text-center text-rose-700">Absent</th>
+                        <th className="px-3 py-3 text-center text-amber-800">Late</th>
+                        <th className="px-3 py-3 text-center text-sky-700">Leave</th>
+                        <th className="px-3 py-3 text-center">Days</th>
+                        <th className="px-4 py-3 text-right">Attendance %</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-outline-variant/15">
+                      {monthlyRows.map((r) => {
+                        const pctCls =
+                          r.totalRecorded === 0
+                            ? 'text-on-surface-variant bg-surface-container-low'
+                            : r.percentage >= 85
+                            ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                            : r.percentage >= 70
+                            ? 'text-amber-900 bg-amber-50 border-amber-200'
+                            : 'text-rose-800 bg-rose-50 border-rose-200';
+                        return (
+                          <tr key={r.studentId} className="hover:bg-surface-container-low/30">
+                            <td className="px-4 py-2.5 font-mono font-bold tabular-nums">
+                              {r.rollNumber || '—'}
+                            </td>
+                            <td className="px-4 py-2.5 font-semibold text-on-surface">
+                              {r.fullName}
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-bold text-emerald-700 tabular-nums">
+                              {r.present}
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-bold text-rose-700 tabular-nums">
+                              {r.absent}
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-bold text-amber-800 tabular-nums">
+                              {r.late}
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-bold text-sky-700 tabular-nums">
+                              {r.leave}
+                            </td>
+                            <td className="px-3 py-2.5 text-center text-on-surface-variant tabular-nums">
+                              {r.totalRecorded}
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              <span
+                                className={`inline-block px-2.5 py-0.5 rounded-lg border text-[11px] font-bold tabular-nums ${pctCls}`}
+                              >
+                                {r.totalRecorded > 0 ? `${r.percentage}%` : '—'}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
         </div>

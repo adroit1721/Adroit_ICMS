@@ -58,6 +58,7 @@ export default function StudentAttendanceTab() {
     try {
       const res = await fetch(`/api/attendance?mode=student&month=${encodeURIComponent(month)}`, {
         cache: 'no-store',
+        credentials: 'include',
       });
       const json = await res.json();
       if (!res.ok) {

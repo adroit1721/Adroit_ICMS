@@ -790,7 +790,7 @@ function BillingTabInner() {
                 <label className="block text-xs font-semibold text-on-surface-variant uppercase tracking-wider mb-1">
                   Payment Method
                 </label>
-                <div className="grid grid-cols-5 gap-2">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                   {(['bKash', 'Nagad', 'Rocket', 'Bank', 'Cash'] as const).map((m) => (
                     <button
                       key={m}

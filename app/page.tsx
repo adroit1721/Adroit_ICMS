@@ -20,7 +20,7 @@ function isHomeNoticePdf(notice: Notice): boolean {
 
 function HomePageContent() {
   const { state } = useERPStore();
-  const { cmsConfig, notices, students, teachers } = state;
+  const { cmsConfig, notices, students, teachers, publicStats } = state;
   const { openResultPortal } = usePublicShell();
 
   const [activeCategory, setActiveCategory] = useState<string>('all');
@@ -229,7 +229,7 @@ function HomePageContent() {
             </div>
             <div className="min-w-0">
               <div className="font-headline-md text-3xl text-on-surface tracking-tight font-display-lg font-bold">
-                {students.length}
+                {publicStats?.activeStudents ?? students.length}
               </div>
               <div className="font-title-md text-sm text-on-surface font-semibold group-hover:text-primary-container transition-colors">
                 Enrolled Scholars

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'school-erp-shell-v6';
+const CACHE_NAME = 'school-erp-shell-v7';
 const STATIC_ASSETS = [
   '/pwa-192x192.png',
   '/pwa-512x512.png',
@@ -110,24 +110,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first with 4.5s timeout fallback for pages so slow mobile networks recover gracefully
+  // Always load fresh HTML for page navigations so deployments never serve stale chunk references.
+  // Only show the offline fallback when the network genuinely fails or times out after 15s.
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4500);
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
         try {
-          const networkResponse = await fetch(request, { signal: controller.signal });
+          const networkResponse = await fetch(request, {
+            cache: 'no-store',
+            signal: controller.signal,
+          });
           clearTimeout(timeoutId);
-          if (networkResponse && networkResponse.ok) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
-          }
           return networkResponse;
         } catch {
           clearTimeout(timeoutId);
-          const cached = await caches.match(request);
-          if (cached) return cached;
           return new Response(OFFLINE_HTML, {
             status: 503,
             headers: { 'Content-Type': 'text/html; charset=utf-8' },

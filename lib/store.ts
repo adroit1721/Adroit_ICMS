@@ -107,6 +107,10 @@ export interface AppState {
   smsLogs: SmsLog[];
   adminUsers: AdminUserAccount[];
   publishedResults: ExamResultRecord[];
+  publicStats?: {
+    activeStudents: number;
+    totalTeachers: number;
+  };
   currentUser: AuthUser;
 }
 
@@ -137,6 +141,10 @@ function createEmptyState(): AppState {
     smsLogs: [],
     adminUsers: [],
     publishedResults: [],
+    publicStats: {
+      activeStudents: 0,
+      totalTeachers: 0,
+    },
     currentUser: DEFAULT_UNAUTH_USER,
   };
 }

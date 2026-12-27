@@ -4,7 +4,19 @@ import { useState, useEffect, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { FileSpreadsheet, Loader2, UploadCloud } from 'lucide-react';
+import {
+  Bell,
+  CalendarCheck,
+  ClipboardEdit,
+  Clock,
+  FileSpreadsheet,
+  Home,
+  KeyRound,
+  Loader2,
+  LogOut,
+  UploadCloud,
+  User,
+} from 'lucide-react';
 import { useERPStore } from '@/lib/store';
 import { AcademicGroup, GenderType, MarkEntry, ShiftType, Teacher } from '@/lib/types';
 import { evaluateSubjectResult } from '@/lib/grading-engine';
@@ -29,6 +41,7 @@ import { resolveBrandCrestUrl } from '@/lib/branding';
 import BrandCrest from '@/components/common/BrandCrest';
 import { PWAInstallButton } from '@/components/common/PWAInstallButton';
 import DailyAttendancePanel from '@/components/common/DailyAttendancePanel';
+import TeacherHomeHub from '@/components/teacher/TeacherHomeHub';
 
 const ImageCropUpload = dynamic(() => import('@/components/admin/ImageCropUpload'), {
   ssr: false,
@@ -44,7 +57,7 @@ const ExcelMarkImportModal = dynamic(
   { ssr: false }
 );
 
-type TeacherPortalTab = 'marks' | 'attendance' | 'routine' | 'notices' | 'profile';
+type TeacherPortalTab = 'home' | 'marks' | 'attendance' | 'routine' | 'notices' | 'profile';
 
 interface TeacherProfilePanelProps {
   teacher: Teacher;
@@ -429,7 +442,7 @@ export default function TeacherDashboardPage() {
       ? teachers.find((t) => t.id === sessionTeacherId) || null
       : null;
 
-  const [portalView, setPortalView] = useState<TeacherPortalTab>('marks');
+  const [portalView, setPortalView] = useState<TeacherPortalTab>('home');
   const [selectedClassIdx, setSelectedClassIdx] = useState(0);
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [selectedTeacherSection, setSelectedTeacherSection] = useState<string>('ALL');
@@ -481,6 +494,7 @@ export default function TeacherDashboardPage() {
     if (typeof window === 'undefined') return;
     const tab = new URLSearchParams(window.location.search).get('tab');
     if (
+      tab === 'home' ||
       tab === 'marks' ||
       tab === 'attendance' ||
       tab === 'routine' ||
@@ -1120,19 +1134,36 @@ export default function TeacherDashboardPage() {
     return true;
   });
 
-  const navItems: Array<{ id: TeacherPortalTab; label: string; icon: string }> = [
-    { id: 'marks', label: 'Marks', icon: 'edit_note' },
-    { id: 'attendance', label: 'Attendance', icon: 'fact_check' },
-    { id: 'routine', label: 'Routine', icon: 'schedule' },
-    { id: 'notices', label: 'Notices', icon: 'campaign' },
-    { id: 'profile', label: 'Profile', icon: 'person' },
+  const desktopNavItems: Array<{
+    id: TeacherPortalTab;
+    label: string;
+    Icon: typeof Home;
+  }> = [
+    { id: 'home', label: 'Home', Icon: Home },
+    { id: 'marks', label: 'Marks', Icon: ClipboardEdit },
+    { id: 'attendance', label: 'Attendance', Icon: CalendarCheck },
+    { id: 'routine', label: 'Routine', Icon: Clock },
+    { id: 'notices', label: 'Notices', Icon: Bell },
+    { id: 'profile', label: 'Profile', Icon: User },
+  ];
+
+  const mobileNavItems: Array<{
+    id: TeacherPortalTab;
+    label: string;
+    Icon: typeof Home;
+  }> = [
+    { id: 'home', label: 'Home', Icon: Home },
+    { id: 'marks', label: 'Marks', Icon: ClipboardEdit },
+    { id: 'attendance', label: 'Attend.', Icon: CalendarCheck },
+    { id: 'routine', label: 'Routine', Icon: Clock },
+    { id: 'profile', label: 'Profile', Icon: User },
   ];
 
   return (
-    <div className="bg-background font-body-md text-on-surface min-h-screen flex flex-col antialiased">
+    <div className="bg-background font-body-md text-on-surface min-h-screen flex flex-col antialiased overflow-x-hidden">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-30 w-full bg-white/90 backdrop-blur-2xl border-b border-outline-variant/20 px-4 sm:px-8 py-3.5 flex items-center justify-between shadow-xs">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="sticky top-0 z-30 w-full bg-white/95 backdrop-blur-xl border-b border-outline-variant/20 px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
           {brandCrestUrl && (
             <img
               src={brandCrestUrl}
@@ -1145,7 +1176,7 @@ export default function TeacherDashboardPage() {
             <span className="font-headline-sm text-sm font-bold leading-none truncate">
               {cmsConfig.schoolName}
             </span>
-            <span className="text-[11px] text-secondary font-semibold uppercase tracking-wider mt-0.5 truncate">
+            <span className="text-[11px] text-on-surface-variant font-medium mt-1 truncate">
               {currentTeacher.name}
               {currentTeacher.employeeId ? ` · ${currentTeacher.employeeId}` : ''}
             </span>
@@ -1153,31 +1184,52 @@ export default function TeacherDashboardPage() {
         </div>
 
         {/* Desktop Nav Tabs */}
-        <nav className="hidden md:flex items-center gap-1 p-1 rounded-xl bg-surface-container-low border border-outline-variant/30">
-          {navItems.map((item) => (
+        <nav className="hidden lg:flex items-center gap-1 p-1 rounded-xl bg-surface-container-low/80 border border-outline-variant/25">
+          {desktopNavItems.map(({ id, label, Icon }) => (
             <button
-              key={item.id}
+              key={id}
               type="button"
-              onClick={() => setPortalView(item.id)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                portalView === item.id
+              onClick={() => setPortalView(id)}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                portalView === id
                   ? 'bg-secondary text-on-secondary shadow-xs'
-                  : 'text-on-surface-variant hover:text-on-surface'
+                  : 'text-on-surface-variant hover:text-on-surface hover:bg-white/70'
               }`}
             >
-              <span className="material-symbols-outlined text-[16px]">{item.icon}</span>
-              <span>{item.label}</span>
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
             </button>
           ))}
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton
-            compact
-            label="Install App"
-            schoolName={teacherAppTitle}
-            crestUrl={brandCrestUrl || undefined}
-          />
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="hidden sm:block">
+            <PWAInstallButton
+              compact
+              label="Install App"
+              schoolName={teacherAppTitle}
+              crestUrl={brandCrestUrl || undefined}
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPortalView('notices')}
+            className={`lg:hidden relative w-10 h-10 rounded-xl border inline-flex items-center justify-center cursor-pointer transition-colors ${
+              portalView === 'notices'
+                ? 'bg-secondary text-white border-secondary'
+                : 'bg-surface-container-low/70 text-on-surface border-outline-variant/30 hover:bg-surface-container'
+            }`}
+            aria-label="Notices"
+            title="Notices"
+          >
+            <Bell className="w-4 h-4" />
+            {notices.length > 0 && portalView !== 'notices' && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-primary-container text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                {notices.length > 9 ? '9+' : notices.length}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
@@ -1185,32 +1237,49 @@ export default function TeacherDashboardPage() {
               setPassMsg(null);
               setShowPasswordModal(true);
             }}
-            className="px-3 py-1.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-on-surface text-xs font-semibold flex items-center gap-1 border border-outline-variant/40 cursor-pointer"
+            className="hidden sm:inline-flex px-3 py-2 rounded-xl bg-surface-container-low hover:bg-surface-container text-on-surface text-xs font-semibold items-center gap-1.5 border border-outline-variant/35 cursor-pointer"
             title="Change Login PIN"
           >
-            <span className="material-symbols-outlined text-[16px]">key</span>
-            <span className="hidden lg:inline">PIN</span>
+            <KeyRound className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">PIN</span>
           </button>
 
           <button
             type="button"
             onClick={handleSignOut}
-            className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+            className="min-w-[40px] h-10 px-2.5 sm:px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             title="Sign Out"
+            aria-label="Sign Out"
           >
-            <span className="material-symbols-outlined text-[16px]">logout</span>
+            <LogOut className="w-4 h-4" />
             <span className="hidden sm:inline">Sign Out</span>
           </button>
         </div>
       </header>
 
       {/* Main Content Area */}
-      <main className="w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-28 md:pb-10 flex-1 space-y-5">
+      <main className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-28 lg:pb-12 flex-1 space-y-5">
         {feedback && (
           <div className="p-3.5 rounded-2xl bg-emerald-500/10 text-emerald-900 font-semibold text-xs flex items-center gap-2 border border-emerald-500/20">
             <span className="material-symbols-outlined text-[18px]">check_circle</span>
             <span>{feedback}</span>
           </div>
+        )}
+
+        {/* TAB 0: HOME HUB */}
+        {portalView === 'home' && (
+          <TeacherHomeHub
+            teacher={currentTeacher}
+            schoolName={cmsConfig.schoolName}
+            classRoutines={classRoutines}
+            exams={exams}
+            notices={notices}
+            onNavigate={setPortalView}
+            onOpenPasswordModal={() => {
+              setPassMsg(null);
+              setShowPasswordModal(true);
+            }}
+          />
         )}
 
         {/* TAB 1: MARK ENTRY */}
@@ -2539,23 +2608,26 @@ export default function TeacherDashboardPage() {
         )}
       </main>
 
-      {/* Mobile Bottom App Navigation Bar */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xl border-t border-outline-variant/25 px-2 py-1.5 grid grid-cols-4 gap-1 shadow-[0_-8px_24px_rgba(0,0,0,0.06)]">
-        {navItems.map((item) => {
-          const active = portalView === item.id;
+      {/* Mobile Bottom App Navigation Bar (5 clean equal columns, zero wrap) */}
+      <nav
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xl border-t border-outline-variant/25 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 shadow-[0_-8px_24px_rgba(0,0,0,0.06)]"
+        aria-label="Teacher App Navigation"
+      >
+        {mobileNavItems.map(({ id, label, Icon }) => {
+          const active = portalView === id;
           return (
             <button
-              key={item.id}
+              key={id}
               type="button"
-              onClick={() => setPortalView(item.id)}
-              className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-bold transition-colors cursor-pointer ${
+              onClick={() => setPortalView(id)}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-semibold transition-colors cursor-pointer ${
                 active
                   ? 'text-secondary bg-secondary/10'
                   : 'text-on-surface-variant hover:text-on-surface'
               }`}
             >
-              <span className="material-symbols-outlined text-[20px]">{item.icon}</span>
-              <span>{item.label}</span>
+              <Icon className="w-[18px] h-[18px]" />
+              <span className="leading-none truncate max-w-full">{label}</span>
             </button>
           );
         })}

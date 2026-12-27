@@ -298,10 +298,12 @@ export async function getNeedsInitialAdminSetup(db: Db): Promise<boolean> {
 }
 
 export async function buildBootstrapPayload(db: Db, session: VerifiedSession | null) {
-  const [settings, syncMeta, adminCount] = await Promise.all([
+  const [settings, syncMeta, adminCount, activeStudentCount, totalTeacherCount] = await Promise.all([
     ensureSettingsDoc(db),
     getSyncMeta(db),
     db.collection(COLLECTIONS.ADMIN_USERS).countDocuments(),
+    db.collection(COLLECTIONS.STUDENTS).countDocuments({ status: 'Active' }),
+    db.collection(COLLECTIONS.TEACHERS).countDocuments(),
   ]);
 
   const [classes, subjects, routines, notices, events, rawExams] = await Promise.all([
@@ -477,6 +479,10 @@ export async function buildBootstrapPayload(db: Db, session: VerifiedSession | n
       smsLogs,
       adminUsers,
       publishedResults,
+      publicStats: {
+        activeStudents: activeStudentCount,
+        totalTeachers: totalTeacherCount,
+      },
     },
     dbStatus: {
       mongoConfigured: isMongoConfigured(),

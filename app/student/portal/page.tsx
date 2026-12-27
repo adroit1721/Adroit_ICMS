@@ -648,11 +648,11 @@ export default function StudentPortalPage() {
 
       {/* Navigation Sub-bar */}
       <div className="max-w-7xl mx-auto w-full px-4 sm:px-8 pt-6 no-print">
-        <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-surface-container-low border border-outline-variant/30 w-fit">
+        <div className="flex items-center gap-1.5 p-1.5 rounded-2xl bg-surface-container-low border border-outline-variant/30 overflow-x-auto max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <button
             type="button"
             onClick={() => setActiveTab('transcript')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            className={`shrink-0 whitespace-nowrap px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               activeTab === 'transcript'
                 ? 'bg-primary-container text-on-primary shadow-xs'
                 : 'text-on-surface-variant hover:text-on-surface'
@@ -663,7 +663,7 @@ export default function StudentPortalPage() {
           <button
             type="button"
             onClick={() => setActiveTab('attendance')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            className={`shrink-0 whitespace-nowrap px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               activeTab === 'attendance'
                 ? 'bg-primary-container text-on-primary shadow-xs'
                 : 'text-on-surface-variant hover:text-on-surface'
@@ -674,7 +674,7 @@ export default function StudentPortalPage() {
           <button
             type="button"
             onClick={() => setActiveTab('fees')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            className={`shrink-0 whitespace-nowrap px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               activeTab === 'fees'
                 ? 'bg-primary-container text-on-primary shadow-xs'
                 : 'text-on-surface-variant hover:text-on-surface'
@@ -685,7 +685,7 @@ export default function StudentPortalPage() {
           <button
             type="button"
             onClick={() => setActiveTab('calendar')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            className={`shrink-0 whitespace-nowrap px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               activeTab === 'calendar'
                 ? 'bg-primary-container text-on-primary shadow-xs'
                 : 'text-on-surface-variant hover:text-on-surface'
@@ -696,7 +696,7 @@ export default function StudentPortalPage() {
           <button
             type="button"
             onClick={() => setActiveTab('update-request')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            className={`shrink-0 whitespace-nowrap px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               activeTab === 'update-request'
                 ? 'bg-primary-container text-on-primary shadow-xs'
                 : 'text-on-surface-variant hover:text-on-surface'
@@ -707,7 +707,7 @@ export default function StudentPortalPage() {
           <button
             type="button"
             onClick={() => setActiveTab('security')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            className={`shrink-0 whitespace-nowrap px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               activeTab === 'security'
                 ? 'bg-primary-container text-on-primary shadow-xs'
                 : 'text-on-surface-variant hover:text-on-surface'
