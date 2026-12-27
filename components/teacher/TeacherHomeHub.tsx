@@ -499,7 +499,7 @@ export default function TeacherHomeHub({
                       {n.title}
                     </p>
                     <p className="text-[11px] text-on-surface-variant mt-0.5">
-                      {n.category || 'Circular'} · {formatDateDDMMYYYY(n.date)}
+                      {n.category || 'Circular'} · {formatDateDDMMYYYY(n.publishDate)}
                     </p>
                   </button>
                 ))}
