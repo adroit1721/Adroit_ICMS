@@ -18,6 +18,11 @@ export const COLLECTIONS = {
   EVENTS: 'events',
   SMS_LOGS: 'sms_logs',
   ATTENDANCE_RECORDS: 'attendance_records',
+  LEAVE_REQUESTS: 'leave_requests',
+  ATTENDANCE_EXCEPTIONS: 'attendance_exceptions',
+  FEE_HEADS: 'fee_heads',
+  CLASS_FEE_STRUCTURES: 'class_fee_structures',
+  PAYMENT_TRANSACTIONS: 'payment_transactions',
   AUDIT_LOGS: 'audit_logs',
   SYNC_META: 'sync_meta',
 } as const;
@@ -103,6 +108,13 @@ async function ensureIndexes(db: Db): Promise<void> {
       } catch {
         // Legacy index may already be removed or absent
       }
+      try {
+        await db
+          .collection(COLLECTIONS.ATTENDANCE_RECORDS)
+          .dropIndex('date_1_className_1_group_1_sectionName_1_shift_1');
+      } catch {
+        // Legacy 5-field unique index may already be replaced or absent
+      }
       await Promise.all([
         db.collection(COLLECTIONS.ADMIN_USERS).createIndex({ username: 1 }, { unique: true }),
         db.collection(COLLECTIONS.ADMIN_USERS).createIndex({ id: 1 }, { unique: true }),
@@ -149,11 +161,28 @@ async function ensureIndexes(db: Db): Promise<void> {
         db
           .collection(COLLECTIONS.ATTENDANCE_RECORDS)
           .createIndex(
-            { date: 1, className: 1, group: 1, sectionName: 1, shift: 1 },
+            { date: 1, className: 1, group: 1, sectionName: 1, shift: 1, periodKey: 1 },
             { unique: true }
           ),
         db.collection(COLLECTIONS.ATTENDANCE_RECORDS).createIndex({ className: 1, date: -1 }),
         db.collection(COLLECTIONS.ATTENDANCE_RECORDS).createIndex({ date: -1 }),
+        db.collection(COLLECTIONS.ATTENDANCE_RECORDS).createIndex({ date: 1, smsNotifiedStudentIds: 1 }),
+        db.collection(COLLECTIONS.LEAVE_REQUESTS).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.LEAVE_REQUESTS).createIndex({ studentId: 1, createdAt: -1 }),
+        db.collection(COLLECTIONS.LEAVE_REQUESTS).createIndex({ status: 1, className: 1, startDate: -1 }),
+        db.collection(COLLECTIONS.LEAVE_REQUESTS).createIndex({ className: 1, sectionName: 1, status: 1 }),
+        db.collection(COLLECTIONS.ATTENDANCE_EXCEPTIONS).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.ATTENDANCE_EXCEPTIONS).createIndex({ kind: 1, date: 1, className: 1, sectionName: 1 }),
+        db.collection(COLLECTIONS.FEE_HEADS).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.FEE_HEADS).createIndex({ code: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.CLASS_FEE_STRUCTURES).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.CLASS_FEE_STRUCTURES).createIndex({ className: 1, academicYear: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.PAYMENT_TRANSACTIONS).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.PAYMENT_TRANSACTIONS).createIndex({ receiptNo: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.PAYMENT_TRANSACTIONS).createIndex({ invoiceId: 1, createdAt: 1 }),
+        db.collection(COLLECTIONS.PAYMENT_TRANSACTIONS).createIndex({ studentId: 1, createdAt: -1 }),
+        db.collection(COLLECTIONS.PAYMENT_TRANSACTIONS).createIndex({ recordedDate: -1, method: 1 }),
+        db.collection(COLLECTIONS.PAYMENT_TRANSACTIONS).createIndex({ reversesTxId: 1 }, { sparse: true }),
         db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ id: 1 }, { unique: true }),
         db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ timestamp: -1 }),
         db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ actorId: 1, timestamp: -1 }),

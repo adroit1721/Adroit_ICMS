@@ -1,11 +1,38 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Receipt, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileSpreadsheet,
+  PlusCircle,
+  Receipt,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useERPStore } from '@/lib/store';
 import { StudentInvoice } from '@/lib/types';
 import { deduplicateClassesByName } from '@/lib/academic-helpers';
 import DualCopyPaymentReceiptModal from '@/components/common/DualCopyPaymentReceiptModal';
+import CashbookPanel from '@/components/admin/billing/CashbookPanel';
+import AgingDefaultersPanel from '@/components/admin/billing/AgingDefaultersPanel';
+import FeeStructurePanel from '@/components/admin/billing/FeeStructurePanel';
+import InvoiceLedgerModal from '@/components/admin/billing/InvoiceLedgerModal';
+
+function getCurrentMonthLabelBD(): string {
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Dhaka',
+      month: 'long',
+      year: 'numeric',
+    }).format(new Date());
+  } catch {
+    return new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  }
+}
 
 export default function BillingTab() {
   const { isHydrated } = useERPStore();
@@ -15,19 +42,26 @@ export default function BillingTab() {
 function BillingTabInner() {
   const {
     state,
+    authSession,
     recordFeePayment,
-    generateBulkInvoices,
     updateMfsConfig,
+    refreshFromServer,
   } = useERPStore();
-  const { invoices, students, admissions, cmsConfig, mfsConfig, academicClasses } = state;
+  const { invoices, students, admissions, cmsConfig, mfsConfig, academicClasses, instituteRules } = state;
 
-  const [subTab, setSubTab] = useState<'ledger' | 'gateway'>('ledger');
+  const isSuperAdmin = authSession?.role === 'Admin';
+  const [subTab, setSubTab] = useState<'ledger' | 'cashbook' | 'aging' | 'structure' | 'gateway'>('ledger');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [invoicePage, setInvoicePage] = useState(1);
   const INVOICES_PER_PAGE = 25;
   const [showCollectModal, setShowCollectModal] = useState(false);
   const [showBulkModal, setShowBulkModal] = useState(false);
+  const [bulkGenerating, setBulkGenerating] = useState(false);
+  const [bulkUseStructure, setBulkUseStructure] = useState(true);
+  const [bulkDueDate, setBulkDueDate] = useState('');
+  const [ledgerInvoice, setLedgerInvoice] = useState<StudentInvoice | null>(null);
+  const [ledgerMode, setLedgerMode] = useState<'collect' | 'waive' | 'history'>('collect');
   const [receiptInvoice, setReceiptInvoice] = useState<StudentInvoice | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [mfsCaps, setMfsCaps] = useState<{
@@ -50,14 +84,14 @@ function BillingTabInner() {
 
   // Collect form state
   const [selectedStudentId, setSelectedStudentId] = useState(students[0]?.id || '');
-  const [feeMonth, setFeeMonth] = useState('November 2024');
+  const [feeMonth, setFeeMonth] = useState(() => getCurrentMonthLabelBD());
   const [amountPayable, setAmountPayable] = useState(mfsConfig.defaultMonthlyFee || 2400);
   const [paymentMethod, setPaymentMethod] = useState<'bKash' | 'Nagad' | 'Rocket' | 'Bank' | 'Cash'>('bKash');
   const [transactionId, setTransactionId] = useState('');
 
   // Bulk generate state
   const [bulkClass, setBulkClass] = useState('ALL');
-  const [bulkMonth, setBulkMonth] = useState('November 2024');
+  const [bulkMonth, setBulkMonth] = useState(() => getCurrentMonthLabelBD());
   const [bulkAmount, setBulkAmount] = useState(mfsConfig.defaultMonthlyFee || 2400);
 
   // MFS API config form state
@@ -70,6 +104,7 @@ function BillingTabInner() {
 
   const totalInvoiced = invoices.reduce((acc, i) => acc + i.totalPayable, 0);
   const totalCollected = invoices.reduce((acc, i) => acc + i.paidAmount, 0);
+  const totalWaived = invoices.reduce((acc, i) => acc + (i.waiverTotal || 0), 0);
   const totalOutstanding = Math.max(0, totalInvoiced - totalCollected);
 
   const filteredInvoices = invoices.filter((inv) => {
@@ -110,15 +145,38 @@ function BillingTabInner() {
     }
   };
 
-  const handleBulkGenerate = (e: React.FormEvent) => {
+  const handleBulkGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const count = generateBulkInvoices(bulkClass, bulkMonth, bulkAmount);
-    setShowBulkModal(false);
-    showToast(
-      count > 0
-        ? `Generated ${count} new monthly invoice(s) for ${bulkMonth}.`
-        : `All active students in selection already have an invoice for ${bulkMonth}.`
-    );
+    setBulkGenerating(true);
+    try {
+      const res = await fetch('/api/billing/generate-invoices', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'x-requested-with': 'erp-client' },
+        body: JSON.stringify({
+          className: bulkClass,
+          month: bulkMonth,
+          dueDate: bulkDueDate || undefined,
+          useClassStructure: bulkUseStructure,
+          fallbackAmount: bulkAmount,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast(data.error || 'Could not generate bulk invoices.');
+        return;
+      }
+      setShowBulkModal(false);
+      await refreshFromServer();
+      const count = Number(data.createdCount || 0);
+      showToast(
+        count > 0
+          ? `Generated ${count} itemized invoice(s) for ${bulkMonth}.`
+          : `All active students in selection already have an invoice for ${bulkMonth}.`
+      );
+    } finally {
+      setBulkGenerating(false);
+    }
   };
 
   const handleSaveGateway = (e: React.FormEvent) => {
@@ -144,106 +202,107 @@ function BillingTabInner() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-surface-container-low border border-outline-variant/30">
-            <button
-              type="button"
-              onClick={() => setSubTab('ledger')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                subTab === 'ledger' ? 'bg-primary-container text-on-primary' : 'text-on-surface-variant'
-              }`}
-            >
-              Account Ledger
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('gateway')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                subTab === 'gateway' ? 'bg-primary-container text-on-primary' : 'text-on-surface-variant'
-              }`}
-            >
-              bKash / Nagad / Rocket API
-            </button>
-          </div>
-
           <button
             type="button"
             onClick={() => setShowBulkModal(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-secondary text-on-secondary font-bold text-xs cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-secondary text-on-secondary font-semibold text-xs cursor-pointer whitespace-nowrap shrink-0"
           >
-            <span className="material-symbols-outlined text-[16px]">receipt_long</span>
+            <FileSpreadsheet className="w-3.5 h-3.5" />
             Bulk Generate Dues
           </button>
 
           <button
             type="button"
             onClick={() => setShowCollectModal(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary-container hover:bg-primary text-on-primary font-bold text-xs shadow-sm cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary-container hover:bg-primary text-on-primary font-semibold text-xs cursor-pointer whitespace-nowrap shrink-0"
           >
-            <span className="material-symbols-outlined text-[16px]">add_card</span>
-            Collect Payment
+            <PlusCircle className="w-3.5 h-3.5" />
+            Quick Collect
           </button>
         </div>
       </div>
 
+      {/* Sub-navigation Tabs */}
+      <div className="flex items-center gap-1 overflow-x-auto p-1 rounded-xl bg-surface-container-low border border-outline-variant/25 w-fit max-w-full no-print">
+        {(
+          [
+            { id: 'ledger', label: 'Account Ledger' },
+            { id: 'cashbook', label: 'Daily Cashbook' },
+            { id: 'aging', label: 'Aging Defaulters' },
+            { id: 'structure', label: 'Fee Structure & Khats' },
+            { id: 'gateway', label: 'MFS Gateway API' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setSubTab(tab.id)}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              subTab === tab.id
+                ? 'bg-primary-container text-on-primary shadow-xs'
+                : 'text-on-surface-variant hover:text-on-surface'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       {feedback && (
         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center gap-2 no-print">
-          <span className="material-symbols-outlined text-[18px]">check_circle</span>
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{feedback}</span>
         </div>
       )}
 
-      {/* Live KPI Financial Overview */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 no-print">
-        <div className="p-5 rounded-2xl bg-surface-container-lowest border border-outline-variant/25 flex items-center justify-between">
-          <div>
-            <span className="text-xs uppercase font-semibold text-on-surface-variant">Total Invoiced</span>
-            <div className="text-2xl font-bold font-mono tabular-nums text-on-surface mt-1">
-              ৳{totalInvoiced.toLocaleString()}.00
+      {/* Live KPI Financial Overview (shown on Account Ledger) */}
+      {subTab === 'ledger' && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 no-print">
+          <div className="p-5 rounded-xl bg-surface-container-lowest border border-outline-variant/25 flex items-center justify-between">
+            <div>
+              <span className="text-xs font-medium text-on-surface-variant">Net Invoiced</span>
+              <div className="text-2xl font-bold font-mono tabular-nums text-on-surface mt-1">
+                ৳{totalInvoiced.toLocaleString()}.00
+              </div>
+              <span className="text-[11px] text-on-surface-variant tabular-nums">
+                {invoices.length} invoices{totalWaived > 0 ? ` · ৳${totalWaived.toLocaleString()} waived` : ''}
+              </span>
             </div>
-            <span className="text-[11px] text-on-surface-variant">{invoices.length} invoices</span>
+            <Receipt className="w-6 h-6 text-primary-container shrink-0" />
           </div>
-          <span className="p-3 rounded-xl bg-surface-container text-primary-container material-symbols-outlined text-[24px]">
-            receipt_long
-          </span>
-        </div>
 
-        <div className="p-5 rounded-2xl bg-surface-container-lowest border border-outline-variant/25 flex items-center justify-between">
-          <div>
-            <span className="text-xs uppercase font-semibold text-on-surface-variant">Total Collected</span>
-            <div className="text-2xl font-bold font-mono tabular-nums text-emerald-800 mt-1">
-              ৳{totalCollected.toLocaleString()}.00
+          <div className="p-5 rounded-xl bg-surface-container-lowest border border-outline-variant/25 flex items-center justify-between">
+            <div>
+              <span className="text-xs font-medium text-on-surface-variant">Total Collected</span>
+              <div className="text-2xl font-bold font-mono tabular-nums text-emerald-800 mt-1">
+                ৳{totalCollected.toLocaleString()}.00
+              </div>
+              <span className="text-[11px] text-emerald-800 font-medium">Synced with Cashbook</span>
             </div>
-            <span className="text-[11px] text-emerald-800 font-semibold">Live Portal &amp; Counter Synced</span>
+            <Wallet className="w-6 h-6 text-emerald-800 shrink-0" />
           </div>
-          <span className="p-3 rounded-xl bg-emerald-50 text-emerald-800 material-symbols-outlined text-[24px]">
-            payments
-          </span>
-        </div>
 
-        <div className="p-5 rounded-2xl bg-surface-container-lowest border border-outline-variant/25 flex items-center justify-between">
-          <div>
-            <span className="text-xs uppercase font-semibold text-on-surface-variant">Outstanding Dues</span>
-            <div className="text-2xl font-bold font-mono tabular-nums text-red-700 mt-1">
-              ৳{totalOutstanding.toLocaleString()}.00
+          <div className="p-5 rounded-xl bg-surface-container-lowest border border-outline-variant/25 flex items-center justify-between">
+            <div>
+              <span className="text-xs font-medium text-on-surface-variant">Outstanding Dues</span>
+              <div className="text-2xl font-bold font-mono tabular-nums text-red-700 mt-1">
+                ৳{totalOutstanding.toLocaleString()}.00
+              </div>
+              <span className="text-[11px] text-on-surface-variant tabular-nums">
+                {invoices.filter((i) => i.status !== 'Paid' && i.status !== 'Waived').length} open invoice(s)
+              </span>
             </div>
-            <span className="text-[11px] text-on-surface-variant">
-              {invoices.filter((i) => i.status !== 'Paid').length} Unpaid Account(s)
-            </span>
+            <AlertTriangle className="w-6 h-6 text-red-700 shrink-0" />
           </div>
-          <span className="p-3 rounded-xl bg-red-50 text-red-700 material-symbols-outlined text-[24px]">
-            warning
-          </span>
         </div>
-      </div>
+      )}
 
       {subTab === 'ledger' && (
         <>
           {/* Filter and Search Bar */}
-          <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-4 flex flex-col md:flex-row items-center justify-between gap-4 no-print">
+          <div className="rounded-xl bg-surface-container-lowest border border-outline-variant/25 p-4 flex flex-col md:flex-row items-center justify-between gap-4 no-print">
             <div className="relative w-full md:w-80">
-              <span className="material-symbols-outlined absolute left-3.5 top-2.5 text-on-surface-variant text-[18px]">
-                search
-              </span>
+              <Search className="w-4 h-4 absolute left-3 top-2.5 text-on-surface-variant" />
               <input
                 type="text"
                 placeholder="Search invoice #, roll, or student name..."
@@ -252,7 +311,7 @@ function BillingTabInner() {
                   setSearchTerm(e.target.value);
                   setInvoicePage(1);
                 }}
-                className="w-full pl-10 pr-4 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface focus:outline-none"
+                className="w-full pl-9 pr-4 py-2 rounded-lg bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface focus:outline-none"
               />
             </div>
 
@@ -264,12 +323,13 @@ function BillingTabInner() {
                   setFilterStatus(e.target.value);
                   setInvoicePage(1);
                 }}
-                className="px-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface"
+                className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface"
               >
                 <option value="all">All Statuses</option>
                 <option value="Pending Verification">Pending Verification</option>
                 <option value="Paid">Paid</option>
                 <option value="Partial">Partial</option>
+                <option value="Waived">Waived</option>
                 <option value="Unpaid">Unpaid / Due</option>
               </select>
             </div>
@@ -352,8 +412,22 @@ function BillingTabInner() {
                               : 'text-red-700'
                           }
                         >
-                          {inv.status}
+                          {inv.status === 'Waived'
+                            ? 'Waived'
+                            : inv.status === 'Paid'
+                            ? 'Paid'
+                            : inv.status}
                         </span>
+                        {inv.dueDate && inv.status !== 'Paid' && inv.status !== 'Waived' && (
+                          <span className="block text-[10px] font-mono text-on-surface-variant mt-0.5 tabular-nums">
+                            Due {inv.dueDate}
+                          </span>
+                        )}
+                        {inv.waiverTotal ? (
+                          <span className="block text-[10px] font-mono text-amber-800 mt-0.5 tabular-nums">
+                            Waived ৳{inv.waiverTotal}
+                          </span>
+                        ) : null}
                         {inv.status === 'Pending Verification' && inv.submittedAmount ? (
                           <span className="block text-[10px] font-mono text-amber-800 mt-0.5">
                             Submitted: ৳{inv.submittedAmount}
@@ -364,14 +438,26 @@ function BillingTabInner() {
                         <div className="inline-flex items-center gap-1.5 justify-end">
                           <button
                             type="button"
+                            onClick={() => {
+                              setLedgerMode(inv.status === 'Paid' || inv.status === 'Waived' ? 'history' : 'collect');
+                              setLedgerInvoice(inv);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-outline-variant/30 hover:bg-surface-container text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
+                            title="Partial payment, waiver, or ledger history"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
+                            Ledger
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => setReceiptInvoice(inv)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-xs font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface-container hover:bg-surface-container-high text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                             title="Print Half-and-Half Dual-Copy A4 Receipt"
                           >
                             <Receipt className="w-3.5 h-3.5" />
-                            Dual Receipt
+                            Receipt
                           </button>
-                          {inv.status !== 'Paid' && (
+                          {inv.status !== 'Paid' && inv.status !== 'Waived' && (
                             <button
                               type="button"
                               onClick={() => {
@@ -406,13 +492,13 @@ function BillingTabInner() {
                                   );
                                 }
                               }}
-                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
                                 inv.status === 'Pending Verification'
                                   ? 'bg-amber-100 text-amber-950 hover:bg-amber-200'
                                   : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                               }`}
                             >
-                              {inv.status === 'Pending Verification' ? 'Verify & Mark Paid' : 'Mark Paid'}
+                              {inv.status === 'Pending Verification' ? 'Verify' : 'Mark Paid'}
                             </button>
                           )}
                         </div>
@@ -454,6 +540,20 @@ function BillingTabInner() {
             )}
           </div>
         </>
+      )}
+
+      {subTab === 'cashbook' && <CashbookPanel cmsConfig={cmsConfig} />}
+
+      {subTab === 'aging' && (
+        <AgingDefaultersPanel cmsConfig={cmsConfig} academicClasses={academicClasses} />
+      )}
+
+      {subTab === 'structure' && (
+        <FeeStructurePanel
+          academicClasses={academicClasses}
+          activeAcademicYear={instituteRules.activeAcademicYear || String(new Date().getFullYear())}
+          onNotify={showToast}
+        />
       )}
 
       {/* MFS GATEWAY CONFIGURATION PANEL */}
@@ -665,15 +765,16 @@ function BillingTabInner() {
       {/* Bulk Generate Monthly Invoices Modal */}
       {showBulkModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs no-print">
-          <div className="bg-surface-container-lowest rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-5">
+          <div className="bg-surface-container-lowest rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-5 border border-outline-variant/25">
             <div className="flex items-center justify-between pb-3 border-b border-outline-variant/15">
-              <h3 className="text-base font-bold text-on-surface">Generate Monthly Tuition Invoices</h3>
+              <h3 className="text-base font-bold text-on-surface">Generate Monthly Itemized Invoices</h3>
               <button
                 type="button"
                 onClick={() => setShowBulkModal(false)}
-                className="p-1.5 rounded-full hover:bg-surface-container cursor-pointer"
+                className="p-1.5 rounded-lg hover:bg-surface-container cursor-pointer"
+                aria-label="Close modal"
               >
-                <span className="material-symbols-outlined text-[18px]">close</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleBulkGenerate} className="space-y-4 text-xs">
@@ -682,7 +783,7 @@ function BillingTabInner() {
                 <select
                   value={bulkClass}
                   onChange={(e) => setBulkClass(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
+                  className="w-full px-3 py-2 rounded-lg bg-surface-container-low border border-outline-variant/30 font-semibold"
                 >
                   <option value="ALL">All Active Classes ({students.length} students)</option>
                   {deduplicateClassesByName(academicClasses).map((c) => (
@@ -698,27 +799,56 @@ function BillingTabInner() {
                     required
                     value={bulkMonth}
                     onChange={(e) => setBulkMonth(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30"
+                    className="w-full px-3 py-2 rounded-lg bg-surface-container-low border border-outline-variant/30"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-on-surface-variant mb-1">Fee Amount (৳)</label>
+                  <label className="block font-semibold text-on-surface-variant mb-1">Due Date (optional)</label>
                   <input
-                    type="number"
-                    min={0}
-                    required
-                    value={bulkAmount}
-                    onChange={(e) => setBulkAmount(parseInt(e.target.value, 10) || 0)}
-                    className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono font-bold"
+                    type="date"
+                    value={bulkDueDate}
+                    onChange={(e) => setBulkDueDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-surface-container-low border border-outline-variant/30 font-mono tabular-nums"
                   />
                 </div>
               </div>
+              <label className="flex items-start gap-2.5 p-3 rounded-lg bg-surface-container-low/70 border border-outline-variant/20 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkUseStructure}
+                  onChange={(e) => setBulkUseStructure(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block text-on-surface">Use Class Fee Structure (Khat-wise)</strong>
+                  <span className="text-[11px] text-on-surface-variant">
+                    Automatically pulls monthly Khats defined under Fee Structure &amp; Khats. Uses the fallback amount below if a class has no structure yet.
+                  </span>
+                </span>
+              </label>
+              <div>
+                <label className="block font-semibold text-on-surface-variant mb-1">
+                  Fallback Tuition Amount (৳)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  value={bulkAmount}
+                  onChange={(e) => setBulkAmount(parseInt(e.target.value, 10) || 0)}
+                  className="w-full px-3 py-2 rounded-lg bg-surface-container-low border border-outline-variant/30 font-mono tabular-nums font-bold"
+                />
+              </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowBulkModal(false)} className="px-4 py-2 rounded-xl cursor-pointer">
+                <button type="button" onClick={() => setShowBulkModal(false)} className="px-4 py-2 rounded-lg cursor-pointer">
                   Cancel
                 </button>
-                <button type="submit" className="px-5 py-2 rounded-xl bg-secondary text-on-secondary font-bold cursor-pointer">
-                  Issue Invoices
+                <button
+                  type="submit"
+                  disabled={bulkGenerating}
+                  className="px-5 py-2 rounded-lg bg-secondary text-on-secondary font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {bulkGenerating ? 'Generating...' : 'Issue Invoices'}
                 </button>
               </div>
             </form>
@@ -839,6 +969,21 @@ function BillingTabInner() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Per-Invoice Ledger Modal (Partial Payments, Waivers, Immutable History & Reversals) */}
+      {ledgerInvoice && (
+        <InvoiceLedgerModal
+          invoice={ledgerInvoice}
+          isSuperAdmin={isSuperAdmin}
+          initialMode={ledgerMode}
+          onClose={() => setLedgerInvoice(null)}
+          onUpdated={(updatedInvoice, message) => {
+            setLedgerInvoice(updatedInvoice);
+            showToast(message);
+            void refreshFromServer();
+          }}
+        />
       )}
 
       {/* Printable Single-Page A4 Dual-Copy Money Receipt Modal */}

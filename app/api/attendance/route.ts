@@ -2,11 +2,14 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { Db } from 'mongodb';
 import {
+  AcademicClass,
+  AcademicEvent,
   AttendanceEntry,
   AttendanceRecord,
   AttendanceStatus,
   ClassRoutineDay,
-  Exam,
+  LateArrivalFlag,
+  LeaveRequest,
   ShiftType,
   SmsLog,
   Student,
@@ -22,51 +25,28 @@ import {
 import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { sendSmsBatch } from '@/lib/server/sms-gateway';
 import { writeAuditLog } from '@/lib/server/audit-log';
+import {
+  MONTH_REGEX,
+  evaluateTeacherWriteAccess,
+  getDateNotifiedSmsStudentIds,
+  getHolidayStatusForDate,
+  getMonthEndDate,
+  getRoutinePeriodsForSlot,
+  getTodayDateBD,
+  isValidDateString,
+  loadTeacherAssignedClassNames,
+  normalizeGroupKey,
+  normalizePeriodKey,
+  normalizeSectionKey,
+  normalizeShift,
+  resolveClassAttendancePolicy,
+  resolveSheetOwnership,
+  rollupStudentDayStatus,
+} from '@/lib/server/attendance-policy';
 
 export const dynamic = 'force-dynamic';
 
 const VALID_STATUSES: ReadonlySet<AttendanceStatus> = new Set(['P', 'A', 'L', 'LV']);
-const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const MONTH_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
-
-function getTodayDateBD(): string {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Dhaka',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
-}
-
-function isValidDateString(value: string): boolean {
-  if (!DATE_REGEX.test(value)) return false;
-  const [y, m, d] = value.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return (
-    dt.getUTCFullYear() === y &&
-    dt.getUTCMonth() === m - 1 &&
-    dt.getUTCDate() === d
-  );
-}
-
-function normalizeShift(raw?: string | null): ShiftType {
-  const clean = String(raw || '').trim().toLowerCase();
-  return clean === 'day' ? 'Day' : 'Morning';
-}
-
-function normalizeGroupKey(raw?: string | null): string {
-  const clean = String(raw || '').trim();
-  return clean || 'General';
-}
-
-function normalizeSectionKey(raw?: string | null): string {
-  const clean = String(raw || '').trim();
-  return clean || 'Common';
-}
 
 function matchesStudentFilter(
   student: Student,
@@ -109,94 +89,6 @@ async function getTeacherDoc(db: Db, teacherId: string): Promise<Teacher | null>
   return stripMongoDoc(doc as unknown as Record<string, unknown>) as unknown as Teacher;
 }
 
-async function isTeacherAssignedToClass(
-  db: Db,
-  teacher: Teacher,
-  className: string,
-  sectionName: string,
-  shift: ShiftType
-): Promise<boolean> {
-  const targetClass = className.trim().toLowerCase();
-  const targetSection = sectionName.trim().toLowerCase();
-
-  // 1. Direct assignedClasses on Teacher profile
-  const hasDirectAssignment = (teacher.assignedClasses || []).some((a) => {
-    const cls = String(a.className || '').trim().toLowerCase();
-    const sec = String(a.sectionName || '').trim().toLowerCase();
-    if (cls !== targetClass) return false;
-    if (!sec || sec === 'common' || sec === 'all' || targetSection === 'all' || targetSection === 'common') {
-      return true;
-    }
-    return sec === targetSection;
-  });
-  if (hasDirectAssignment) return true;
-
-  // 2. Class Routine periods assigned to teacher
-  const teacherNameNorm = String(teacher.name || '').trim().toLowerCase();
-  const routines = await db
-    .collection<ClassRoutineDay>(COLLECTIONS.CLASS_ROUTINES)
-    .find({ className })
-    .toArray();
-  const hasRoutineAssignment = routines.some((r) => {
-    const rSec = String(r.sectionName || '').trim().toLowerCase();
-    const rShift = normalizeShift(r.shift);
-    if (rShift !== shift) return false;
-    const sectionMatches =
-      !rSec ||
-      rSec === 'common' ||
-      rSec === 'all' ||
-      targetSection === 'all' ||
-      targetSection === 'common' ||
-      rSec === targetSection;
-    if (!sectionMatches) return false;
-    return (r.periods || []).some((p) => {
-      if (teacherNameNorm && String(p.teacherName || '').trim().toLowerCase() === teacherNameNorm) {
-        return true;
-      }
-      if (
-        p.groupSplits &&
-        Object.values(p.groupSplits).some(
-          (gs) =>
-            teacherNameNorm &&
-            String(gs?.teacherName || '').trim().toLowerCase() === teacherNameNorm
-        )
-      ) {
-        return true;
-      }
-      if (
-        p.parallelSessions &&
-        p.parallelSessions.some(
-          (ps) =>
-            teacherNameNorm &&
-            String(ps?.teacherName || '').trim().toLowerCase() === teacherNameNorm
-        )
-      ) {
-        return true;
-      }
-      return false;
-    });
-  });
-  if (hasRoutineAssignment) return true;
-
-  // 3. Examiner assignments in active exams
-  const exams = await db
-    .collection<Exam>(COLLECTIONS.EXAMS)
-    .find({}, { projection: { examinerAssignments: 1 } })
-    .toArray();
-  return exams.some((exam) =>
-    (exam.examinerAssignments || []).some((ea) => {
-      if (ea.teacherId !== teacher.id) return false;
-      const cls = String(ea.className || '').trim().toLowerCase();
-      if (cls !== targetClass) return false;
-      const sec = String(ea.sectionName || '').trim().toLowerCase();
-      if (!sec || sec === 'common' || sec === 'all' || targetSection === 'all' || targetSection === 'common') {
-        return true;
-      }
-      return sec === targetSection;
-    })
-  );
-}
-
 function computeSummary(entries: AttendanceEntry[]) {
   let present = 0;
   let absent = 0;
@@ -208,13 +100,7 @@ function computeSummary(entries: AttendanceEntry[]) {
     else if (e.status === 'L') late += 1;
     else if (e.status === 'LV') leave += 1;
   }
-  return {
-    present,
-    absent,
-    late,
-    leave,
-    total: entries.length,
-  };
+  return { present, absent, late, leave, total: entries.length };
 }
 
 function pickGuardianPhone(student: Student): string {
@@ -231,6 +117,27 @@ function pickGuardianPhone(student: Student): string {
   return '';
 }
 
+function findAttendanceFilter(
+  date: string,
+  className: string,
+  group: string,
+  sectionName: string,
+  shift: ShiftType,
+  periodKey: string
+) {
+  if (periodKey === 'DAY') {
+    return {
+      date,
+      className,
+      group,
+      sectionName,
+      shift,
+      $or: [{ periodKey: 'DAY' }, { periodKey: { $exists: false } }, { periodKey: '' }],
+    };
+  }
+  return { date, className, group, sectionName, shift, periodKey };
+}
+
 export async function GET(req: NextRequest) {
   try {
     const session = getSessionFromRequest(req);
@@ -239,7 +146,7 @@ export async function GET(req: NextRequest) {
     }
 
     const ip = getClientIp(req);
-    const rl = checkRateLimit(`attendance-get:${session.userId}:${ip}`, 90, 60_000);
+    const rl = checkRateLimit(`attendance-get:${session.userId}:${ip}`, 120, 60_000);
     if (!rl.allowed) {
       return rateLimitResponse(rl.retryAfterSeconds, 'Too many attendance requests.');
     }
@@ -248,8 +155,9 @@ export async function GET(req: NextRequest) {
     const mode = (searchParams.get('mode') || 'sheet').trim().toLowerCase();
     const db = await getDb();
     const todayBD = getTodayDateBD();
+    const settings = await ensureSettingsDoc(db);
 
-    // STUDENT SELF-LOOKUP (never trusts client studentId!)
+    // ─── STUDENT SELF-LOOKUP (never trusts client studentId!) ───
     if (mode === 'student') {
       if (session.portal !== 'student') {
         return NextResponse.json({ error: 'Student session required.' }, { status: 403 });
@@ -280,55 +188,96 @@ export async function GET(req: NextRequest) {
       }
 
       const monthStart = `${monthParam}-01`;
-      const monthEnd = `${monthParam}-31`;
-      const records = await db
-        .collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS)
-        .find(
-          {
+      const monthEnd = getMonthEndDate(monthParam);
+      const [records, events, classObj] = await Promise.all([
+        db
+          .collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS)
+          .find({
             date: { $gte: monthStart, $lte: monthEnd },
             'entries.studentId': session.userId,
-          },
-          {
-            projection: {
-              id: 1,
-              date: 1,
-              className: 1,
-              sectionName: 1,
-              shift: 1,
-              entries: 1,
-            },
-          }
-        )
-        .sort({ date: -1 })
-        .toArray();
+          })
+          .sort({ date: -1, periodNumber: 1 })
+          .toArray(),
+        db.collection<AcademicEvent>(COLLECTIONS.EVENTS).find({ type: 'Holiday' }).toArray(),
+        db
+          .collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES)
+          .findOne({ name: studentDoc.className }),
+      ]);
 
-      let present = 0;
-      let absent = 0;
-      let late = 0;
-      let leave = 0;
-      const days: Array<{
-        date: string;
-        status: AttendanceStatus;
-        remark?: string;
-        className: string;
-        sectionName: string;
-      }> = [];
+      const policy = resolveClassAttendancePolicy(classObj, settings.instituteRules);
+
+      // Group records by date so period-wise classes roll up into daily summary
+      const byDateMap = new Map<
+        string,
+        Array<{
+          periodKey: string;
+          periodNumber?: number;
+          periodLabel?: string;
+          subjectName?: string;
+          status: AttendanceStatus;
+          remark?: string;
+          className: string;
+          sectionName: string;
+        }>
+      >();
 
       for (const rec of records) {
         const entry = (rec.entries || []).find((e) => e.studentId === session.userId);
         if (!entry) continue;
-        if (entry.status === 'P') present += 1;
-        else if (entry.status === 'A') absent += 1;
-        else if (entry.status === 'L') late += 1;
-        else if (entry.status === 'LV') leave += 1;
-        days.push({
-          date: rec.date,
+        const holiday = getHolidayStatusForDate(events, settings.instituteRules, rec.date, rec.className);
+        // Exclude official holidays from attendance denominator unless overridden
+        if (holiday.isHoliday && !rec.isHolidayOverride) continue;
+
+        const list = byDateMap.get(rec.date) || [];
+        list.push({
+          periodKey: rec.periodKey || 'DAY',
+          ...(typeof rec.periodNumber === 'number' ? { periodNumber: rec.periodNumber } : {}),
+          ...(rec.periodLabel ? { periodLabel: rec.periodLabel } : {}),
+          ...(rec.subjectName ? { subjectName: rec.subjectName } : {}),
           status: entry.status,
           ...(entry.remark ? { remark: entry.remark } : {}),
           className: rec.className,
           sectionName: rec.sectionName,
         });
+        byDateMap.set(rec.date, list);
       }
+
+      let present = 0;
+      let absent = 0;
+      let late = 0;
+      let leave = 0;
+
+      const sortedDates = Array.from(byDateMap.keys()).sort((a, b) => (a < b ? 1 : -1));
+      const days = sortedDates.map((d) => {
+        const items = byDateMap.get(d) || [];
+        const rolledStatus = rollupStudentDayStatus(items, policy.rollupRule);
+        if (rolledStatus === 'P') present += 1;
+        else if (rolledStatus === 'A') absent += 1;
+        else if (rolledStatus === 'L') late += 1;
+        else if (rolledStatus === 'LV') leave += 1;
+
+        const firstRemark = items.find((i) => i.remark)?.remark;
+        return {
+          date: d,
+          status: rolledStatus,
+          ...(firstRemark ? { remark: firstRemark } : {}),
+          className: items[0]?.className || studentDoc.className,
+          sectionName: items[0]?.sectionName || studentDoc.sectionName,
+          ...(items.some((i) => i.periodKey !== 'DAY')
+            ? {
+                periods: items
+                  .sort((a, b) => (a.periodNumber ?? 99) - (b.periodNumber ?? 99))
+                  .map((i) => ({
+                    periodKey: i.periodKey,
+                    periodLabel: i.periodLabel || i.periodKey,
+                    subjectName: i.subjectName || '',
+                    status: i.status,
+                    ...(i.remark ? { remark: i.remark } : {}),
+                  })),
+              }
+            : {}),
+        };
+      });
 
       const totalDays = days.length;
       const attendedDays = present + late;
@@ -338,6 +287,8 @@ export async function GET(req: NextRequest) {
         {
           month: monthParam,
           today: todayBD,
+          attendanceMode: policy.attendanceMode,
+          minAttendancePercent: policy.minAttendancePercent,
           student: {
             id: studentDoc.id,
             fullName: studentDoc.fullName,
@@ -347,21 +298,14 @@ export async function GET(req: NextRequest) {
             sectionName: studentDoc.sectionName,
             shift: studentDoc.shift,
           },
-          summary: {
-            present,
-            absent,
-            late,
-            leave,
-            totalDays,
-            percentage,
-          },
+          summary: { present, absent, late, leave, totalDays, percentage },
           days,
         },
         { headers: { 'Cache-Control': 'private, no-store, max-age=0' } }
       );
     }
 
-    // STAFF MODES: sheet & monthly
+    // ─── STAFF MODES: sheet & monthly ───
     const isAllowedAdmin = hasAdminRole(session, ['Admin', 'Institute Manager']);
     const isTeacher = session.portal === 'teacher';
     if (!isAllowedAdmin && !isTeacher) {
@@ -376,13 +320,14 @@ export async function GET(req: NextRequest) {
     const sectionName = normalizeSectionKey(searchParams.get('sectionName'));
     const shift = normalizeShift(searchParams.get('shift'));
 
+    let teacherDoc: Teacher | null = null;
     if (isTeacher) {
-      const teacher = await getTeacherDoc(db, session.userId);
-      if (!teacher) {
+      teacherDoc = await getTeacherDoc(db, session.userId);
+      if (!teacherDoc) {
         return NextResponse.json({ error: 'Teacher profile not found.' }, { status: 404 });
       }
-      const allowed = await isTeacherAssignedToClass(db, teacher, className, sectionName, shift);
-      if (!allowed) {
+      const assignedClasses = await loadTeacherAssignedClassNames(db, teacherDoc);
+      if (!assignedClasses.has(className.trim().toLowerCase())) {
         return NextResponse.json(
           { error: 'You are not assigned to this class and section.' },
           { status: 403 }
@@ -390,30 +335,40 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const rawStudents = await db
-      .collection<Student>(COLLECTIONS.STUDENTS)
-      .find(
-        { className, status: 'Active' },
-        {
-          projection: {
-            id: 1,
-            rollNumber: 1,
-            fullName: 1,
-            banglaName: 1,
-            className: 1,
-            group: 1,
-            sectionName: 1,
-            shift: 1,
-            phone: 1,
-            guardianPhone: 1,
-            fatherPhone: 1,
-            motherPhone: 1,
-            avatarUrl: 1,
-          },
-        }
-      )
-      .toArray();
+    const [classObj, rawStudents, events, classRoutines, teachers] = await Promise.all([
+      db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).findOne({ name: className }),
+      db
+        .collection<Student>(COLLECTIONS.STUDENTS)
+        .find(
+          { className, status: 'Active' },
+          {
+            projection: {
+              id: 1,
+              rollNumber: 1,
+              fullName: 1,
+              banglaName: 1,
+              className: 1,
+              group: 1,
+              sectionName: 1,
+              shift: 1,
+              phone: 1,
+              guardianPhone: 1,
+              fatherPhone: 1,
+              motherPhone: 1,
+              avatarUrl: 1,
+            },
+          }
+        )
+        .toArray(),
+      db.collection<AcademicEvent>(COLLECTIONS.EVENTS).find({ type: 'Holiday' }).toArray(),
+      db.collection<ClassRoutineDay>(COLLECTIONS.CLASS_ROUTINES).find({ className }).toArray(),
+      db
+        .collection<Teacher>(COLLECTIONS.TEACHERS)
+        .find({}, { projection: { id: 1, name: 1, designation: 1, employeeId: 1 } })
+        .toArray(),
+    ]);
 
+    const policy = resolveClassAttendancePolicy(classObj, settings.instituteRules);
     const filteredStudents = sortStudentsByRoll(
       rawStudents.filter((s) => matchesStudentFilter(s, group, sectionName, shift))
     );
@@ -424,13 +379,140 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: 'Invalid date format (expected YYYY-MM-DD).' }, { status: 400 });
       }
 
-      const existing = await db
-        .collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS)
-        .findOne({ date: dateParam, className, group, sectionName, shift });
+      const routinePeriods = getRoutinePeriodsForSlot(
+        classRoutines,
+        dateParam,
+        className,
+        group,
+        sectionName,
+        shift
+      );
+      const requestedPeriodKey = searchParams.get('periodKey');
+      const effectivePeriodKey =
+        policy.attendanceMode === 'period'
+          ? requestedPeriodKey
+            ? normalizePeriodKey(requestedPeriodKey)
+            : routinePeriods[0]?.periodKey || 'P1'
+          : 'DAY';
+
+      const holidayInfo = getHolidayStatusForDate(events, settings.instituteRules, dateParam, className);
+
+      const ownership = await resolveSheetOwnership(db, {
+        date: dateParam,
+        classObj,
+        rules: settings.instituteRules,
+        className,
+        group,
+        sectionName,
+        shift,
+        periodKey: effectivePeriodKey,
+        teachers,
+        classRoutines,
+      });
+
+      const [existing, dateNotifiedIds, allDayRecords, approvedLeaves, lateFlags] = await Promise.all([
+        db
+          .collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS)
+          .findOne(findAttendanceFilter(dateParam, className, group, sectionName, shift, effectivePeriodKey)),
+        getDateNotifiedSmsStudentIds(db, dateParam),
+        policy.attendanceMode === 'period'
+          ? db
+              .collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS)
+              .find({ date: dateParam, className, group, sectionName, shift })
+              .toArray()
+          : Promise.resolve([] as AttendanceRecord[]),
+        db
+          .collection<LeaveRequest>(COLLECTIONS.LEAVE_REQUESTS)
+          .find({
+            className,
+            status: 'approved',
+            startDate: { $lte: dateParam },
+            endDate: { $gte: dateParam },
+          })
+          .toArray(),
+        db
+          .collection<LateArrivalFlag>(COLLECTIONS.ATTENDANCE_EXCEPTIONS)
+          .find({
+            kind: 'late_flag',
+            date: dateParam,
+            className,
+            group,
+            sectionName,
+            shift,
+            status: 'pending',
+          })
+          .sort({ createdAt: -1 })
+          .toArray(),
+      ]);
 
       const cleanExisting = existing
         ? (stripMongoDoc(existing as unknown as Record<string, unknown>) as unknown as AttendanceRecord)
         : null;
+
+      const writeAccess = isTeacher && teacherDoc
+        ? evaluateTeacherWriteAccess({
+            teacher: teacherDoc,
+            date: dateParam,
+            todayBD,
+            ownership,
+            existingRecord: cleanExisting,
+            holidayInfo,
+          })
+        : {
+            canWrite: true,
+            isProxy: false,
+          };
+
+      const savedPeriodKeySet = new Set(
+        allDayRecords.map((r) => normalizePeriodKey(r.periodKey || 'DAY'))
+      );
+
+      // Compute per-period edit access for period-wise switcher UI
+      const periodsMeta =
+        policy.attendanceMode === 'period'
+          ? await Promise.all(
+              routinePeriods.map(async (p) => {
+                const pOwner = await resolveSheetOwnership(db, {
+                  date: dateParam,
+                  classObj,
+                  rules: settings.instituteRules,
+                  className,
+                  group,
+                  sectionName,
+                  shift,
+                  periodKey: p.periodKey,
+                  teachers,
+                  classRoutines,
+                });
+                const pAccess =
+                  isTeacher && teacherDoc
+                    ? evaluateTeacherWriteAccess({
+                        teacher: teacherDoc,
+                        date: dateParam,
+                        todayBD,
+                        ownership: pOwner,
+                        existingRecord:
+                          allDayRecords.find(
+                            (r) => normalizePeriodKey(r.periodKey || 'DAY') === p.periodKey
+                          ) || null,
+                        holidayInfo,
+                      })
+                    : { canWrite: true, isProxy: false };
+                return {
+                  ...p,
+                  ownerTeacherName: pOwner.ownerTeacherName,
+                  proxyTeacherName: pOwner.proxy?.proxyTeacherName || null,
+                  isSaved: savedPeriodKeySet.has(p.periodKey),
+                  canWrite: pAccess.canWrite,
+                };
+              })
+            )
+          : [];
+
+      const approvedLeaveMap: Record<string, { leaveRequestId: string; reason: string }> = {};
+      for (const lv of approvedLeaves) {
+        approvedLeaveMap[lv.studentId] = { leaveRequestId: lv.id, reason: lv.reason };
+      }
 
       return NextResponse.json(
         {
@@ -440,8 +522,30 @@ export async function GET(req: NextRequest) {
           group,
           sectionName,
           shift,
+          periodKey: effectivePeriodKey,
+          policy,
+          holidayInfo,
+          ownership: {
+            ownerTeacherId: ownership.ownerTeacherId,
+            ownerTeacherName: ownership.ownerTeacherName,
+            ownerSource: ownership.ownerSource,
+            periodMeta: ownership.periodMeta,
+            proxy: ownership.proxy
+              ? stripMongoDoc(ownership.proxy as unknown as Record<string, unknown>)
+              : null,
+            reason: ownership.reason || null,
+          },
+          writeAccess,
+          periods: periodsMeta,
           isSaved: Boolean(cleanExisting),
           record: cleanExisting,
+          alreadySmsNotifiedIds: Array.from(dateNotifiedIds),
+          approvedLeaveMap,
+          pendingLateFlags: lateFlags.map((f) =>
+            stripMongoDoc(f as unknown as Record<string, unknown>)
+          ),
+          isAdmin: hasAdminRole(session, ['Admin']),
+          isAdminOrManager: isAllowedAdmin,
           students: filteredStudents.map((s) => ({
             id: s.id,
             rollNumber: String(s.rollNumber ?? ''),
@@ -464,7 +568,7 @@ export async function GET(req: NextRequest) {
       }
 
       const monthStart = `${monthParam}-01`;
-      const monthEnd = `${monthParam}-31`;
+      const monthEnd = getMonthEndDate(monthParam);
       const records = await db
         .collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS)
         .find({
@@ -474,63 +578,76 @@ export async function GET(req: NextRequest) {
           sectionName,
           shift,
         })
-        .sort({ date: 1 })
+        .sort({ date: 1, periodNumber: 1 })
         .toArray();
 
-      const dates = records.map((r) => r.date);
-      const statsMap = new Map<
+      // Group by date -> studentId -> period statuses (excluding official holidays unless overridden)
+      const activeDateSet = new Set<string>();
+      const studentDateItems = new Map<
         string,
-        {
-          present: number;
-          absent: number;
-          late: number;
-          leave: number;
-          byDate: Record<string, AttendanceStatus>;
-        }
+        Map<string, Array<{ status: AttendanceStatus; periodNumber?: number; periodKey?: string }>>
       >();
 
-      for (const s of filteredStudents) {
-        statsMap.set(s.id, { present: 0, absent: 0, late: 0, leave: 0, byDate: {} });
-      }
-
       for (const rec of records) {
+        const holiday = getHolidayStatusForDate(events, settings.instituteRules, rec.date, className);
+        if (holiday.isHoliday && !rec.isHolidayOverride) continue;
+
+        activeDateSet.add(rec.date);
         for (const entry of rec.entries || []) {
-          let row = statsMap.get(entry.studentId);
-          if (!row) {
-            row = { present: 0, absent: 0, late: 0, leave: 0, byDate: {} };
-            statsMap.set(entry.studentId, row);
+          let dateMap = studentDateItems.get(entry.studentId);
+          if (!dateMap) {
+            dateMap = new Map();
+            studentDateItems.set(entry.studentId, dateMap);
           }
-          row.byDate[rec.date] = entry.status;
-          if (entry.status === 'P') row.present += 1;
-          else if (entry.status === 'A') row.absent += 1;
-          else if (entry.status === 'L') row.late += 1;
-          else if (entry.status === 'LV') row.leave += 1;
+          const items = dateMap.get(rec.date) || [];
+          items.push({
+            status: entry.status,
+            periodNumber: rec.periodNumber,
+            periodKey: rec.periodKey || 'DAY',
+          });
+          dateMap.set(rec.date, items);
         }
       }
 
+      const dates = Array.from(activeDateSet).sort();
       const rows = filteredStudents.map((s) => {
-        const st = statsMap.get(s.id) || {
-          present: 0,
-          absent: 0,
-          late: 0,
-          leave: 0,
-          byDate: {},
-        };
-        const totalRecorded = st.present + st.absent + st.late + st.leave;
-        const attended = st.present + st.late;
+        const dateMap = studentDateItems.get(s.id);
+        let present = 0;
+        let absent = 0;
+        let late = 0;
+        let leave = 0;
+        const byDate: Record<string, AttendanceStatus> = {};
+
+        if (dateMap) {
+          for (const d of dates) {
+            const items = dateMap.get(d);
+            if (!items || items.length === 0) continue;
+            const st = rollupStudentDayStatus(items, policy.rollupRule);
+            byDate[d] = st;
+            if (st === 'P') present += 1;
+            else if (st === 'A') absent += 1;
+            else if (st === 'L') late += 1;
+            else if (st === 'LV') leave += 1;
+          }
+        }
+
+        const totalRecorded = present + absent + late + leave;
+        const attended = present + late;
         const percentage =
           totalRecorded > 0 ? Number(((attended / totalRecorded) * 100).toFixed(1)) : 0;
+
         return {
           studentId: s.id,
           rollNumber: String(s.rollNumber ?? ''),
           fullName: s.fullName,
-          present: st.present,
-          absent: st.absent,
-          late: st.late,
-          leave: st.leave,
+          present,
+          absent,
+          late,
+          leave,
           totalRecorded,
           percentage,
-          byDate: st.byDate,
+          belowThreshold: totalRecorded >= 5 && percentage < policy.minAttendancePercent,
+          byDate,
         };
       });
 
@@ -548,9 +665,13 @@ export async function GET(req: NextRequest) {
           group,
           sectionName,
           shift,
+          attendanceMode: policy.attendanceMode,
+          rollupRule: policy.rollupRule,
+          minAttendancePercent: policy.minAttendancePercent,
           daysRecorded: dates.length,
           dates,
           classAveragePercentage,
+          belowThresholdCount: rows.filter((r) => r.belowThreshold).length,
           rows,
         },
         { headers: { 'Cache-Control': 'private, no-store, max-age=0' } }
@@ -579,13 +700,14 @@ export async function POST(req: NextRequest) {
     }
 
     const isAllowedAdmin = hasAdminRole(session, ['Admin', 'Institute Manager']);
+    const isStrictAdmin = hasAdminRole(session, ['Admin']);
     const isTeacher = session.portal === 'teacher';
     if (!isAllowedAdmin && !isTeacher) {
       return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
     }
 
     const ip = getClientIp(req);
-    const rl = checkRateLimit(`attendance-post:${session.userId}:${ip}`, 30, 60_000);
+    const rl = checkRateLimit(`attendance-post:${session.userId}:${ip}`, 40, 60_000);
     if (!rl.allowed) {
       return rateLimitResponse(rl.retryAfterSeconds, 'Too many attendance saves.');
     }
@@ -602,6 +724,8 @@ export async function POST(req: NextRequest) {
     const sectionName = normalizeSectionKey(body.sectionName);
     const shift = normalizeShift(body.shift);
     const sendAbsentSms = Boolean(body.sendAbsentSms);
+    const forceResendSms = Boolean(body.forceResendSms) && isStrictAdmin;
+    const holidayOverride = Boolean(body.holidayOverride) && isAllowedAdmin;
     const rawEntries: unknown[] = Array.isArray(body.entries) ? body.entries : [];
 
     if (!isValidDateString(date)) {
@@ -615,27 +739,75 @@ export async function POST(req: NextRequest) {
     }
 
     const db = await getDb();
+    const settings = await ensureSettingsDoc(db);
+
+    const [classObj, events, classRoutines, teachers] = await Promise.all([
+      db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).findOne({ name: className }),
+      db.collection<AcademicEvent>(COLLECTIONS.EVENTS).find({ type: 'Holiday' }).toArray(),
+      db.collection<ClassRoutineDay>(COLLECTIONS.CLASS_ROUTINES).find({ className }).toArray(),
+      db
+        .collection<Teacher>(COLLECTIONS.TEACHERS)
+        .find({}, { projection: { id: 1, name: 1, designation: 1, employeeId: 1 } })
+        .toArray(),
+    ]);
+
+    const policy = resolveClassAttendancePolicy(classObj, settings.instituteRules);
+    const effectivePeriodKey =
+      policy.attendanceMode === 'period' ? normalizePeriodKey(body.periodKey || 'P1') : 'DAY';
+
+    const holidayInfo = getHolidayStatusForDate(events, settings.instituteRules, date, className);
+    if (holidayInfo.isHoliday && !holidayOverride) {
+      return NextResponse.json(
+        {
+          error: isAllowedAdmin
+            ? `Official Holiday (${holidayInfo.eventTitle}). Enable "Special / Extra Class Override" to record attendance on this date.`
+            : `Attendance is locked for official holiday: ${holidayInfo.eventTitle}.`,
+        },
+        { status: 403 }
+      );
+    }
+
+    const ownership = await resolveSheetOwnership(db, {
+      date,
+      classObj,
+      rules: settings.instituteRules,
+      className,
+      group,
+      sectionName,
+      shift,
+      periodKey: effectivePeriodKey,
+      teachers,
+      classRoutines,
+    });
+
+    const existing = await db
+      .collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS)
+      .findOne(findAttendanceFilter(date, className, group, sectionName, shift, effectivePeriodKey));
+
     let actorName = session.username || session.role;
+    let isProxySubmission = false;
 
     if (isTeacher) {
-      if (date !== todayBD) {
-        return NextResponse.json(
-          { error: `Teachers can only save today's attendance (${todayBD}). Ask Admin to edit past dates.` },
-          { status: 403 }
-        );
-      }
       const teacher = await getTeacherDoc(db, session.userId);
       if (!teacher) {
         return NextResponse.json({ error: 'Teacher profile not found.' }, { status: 404 });
       }
       actorName = teacher.name || actorName;
-      const allowed = await isTeacherAssignedToClass(db, teacher, className, sectionName, shift);
-      if (!allowed) {
+      const access = evaluateTeacherWriteAccess({
+        teacher,
+        date,
+        todayBD,
+        ownership,
+        existingRecord: existing || null,
+        holidayInfo,
+      });
+      if (!access.canWrite) {
         return NextResponse.json(
-          { error: 'You are not assigned to this class and section.' },
+          { error: access.reason || 'You do not have permission to edit this attendance sheet.' },
           { status: 403 }
         );
       }
+      isProxySubmission = access.isProxy;
     }
 
     // Validate submitted student IDs strictly against active students in DB
@@ -682,6 +854,7 @@ export async function POST(req: NextRequest) {
       const rawStatus = String(row.status || 'P').trim().toUpperCase() as AttendanceStatus;
       const status: AttendanceStatus = VALID_STATUSES.has(rawStatus) ? rawStatus : 'P';
       const remark = String(row.remark || '').trim().slice(0, 140);
+      const leaveRequestId = row.leaveRequestId ? String(row.leaveRequestId).trim() : undefined;
 
       seenIds.add(studentId);
       validatedEntries.push({
@@ -690,6 +863,7 @@ export async function POST(req: NextRequest) {
         fullName: student.fullName,
         status,
         ...(remark ? { remark } : {}),
+        ...(leaveRequestId ? { leaveRequestId } : {}),
       });
     }
 
@@ -704,19 +878,17 @@ export async function POST(req: NextRequest) {
     const summary = computeSummary(sortedEntries);
     const nowIso = new Date().toISOString();
 
-    const existing = await db
-      .collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS)
-      .findOne({ date, className, group, sectionName, shift });
-
     const recordId = existing?.id || `att-${crypto.randomBytes(6).toString('hex')}`;
     let smsNotifiedAt = existing?.smsNotifiedAt;
     let smsStatus = existing?.smsStatus;
+    const smsNotifiedStudentIds = new Set<string>(existing?.smsNotifiedStudentIds || []);
     let smsFeedback: {
       attempted: boolean;
       status?: SmsLog['status'];
       deliveredCount?: number;
       failedCount?: number;
       absentCount?: number;
+      skippedDuplicateCount?: number;
       message?: string;
     } = { attempted: false };
 
@@ -726,51 +898,94 @@ export async function POST(req: NextRequest) {
         smsFeedback = {
           attempted: false,
           absentCount: 0,
+          skippedDuplicateCount: 0,
           message: 'No absent students to notify.',
         };
       } else {
-        const phones: string[] = [];
+        // Cross-period, date-scoped duplicate SMS guard!
+        const alreadyNotifiedToday = forceResendSms
+          ? new Set<string>()
+          : await getDateNotifiedSmsStudentIds(db, date);
+
+        const targetsToSend: Array<{ studentId: string; phone: string }> = [];
+        let skippedDuplicateCount = 0;
+
         for (const e of absentEntries) {
+          if (!forceResendSms && alreadyNotifiedToday.has(e.studentId)) {
+            skippedDuplicateCount += 1;
+            continue;
+          }
           const student = eligibleMap.get(e.studentId);
           const phone = student ? pickGuardianPhone(student) : '';
-          if (phone) phones.push(phone);
+          if (phone) {
+            targetsToSend.push({ studentId: e.studentId, phone });
+          }
         }
 
-        const settings = await ensureSettingsDoc(db);
-        const schoolName = settings.cmsConfig?.schoolName?.trim() || 'Our Institute';
-        const smsText = `Dear Guardian, your ward was marked ABSENT today (${date}) in ${className} (${sectionName}). Please contact ${schoolName} office if needed.`;
+        if (targetsToSend.length === 0) {
+          smsFeedback = {
+            attempted: false,
+            absentCount: absentEntries.length,
+            skippedDuplicateCount,
+            message:
+              skippedDuplicateCount > 0
+                ? `Skipped duplicate SMS — all ${skippedDuplicateCount} absent guardian(s) were already notified today.`
+                : 'No guardian phone numbers found for the newly absent student(s).',
+          };
+        } else {
+          const schoolName = settings.cmsConfig?.schoolName?.trim() || 'Our Institute';
+          const periodSuffix =
+            policy.attendanceMode === 'period' && ownership.periodMeta?.periodLabel
+              ? ` (${ownership.periodMeta.periodLabel})`
+              : '';
+          const smsText = `Dear Guardian, your ward was marked ABSENT on ${date} in ${className} (${sectionName})${periodSuffix}. Please contact ${schoolName} office if needed.`;
 
-        const batchResult = await sendSmsBatch(settings.smsConfig, phones, smsText);
-        smsNotifiedAt = nowIso;
-        smsStatus = batchResult.status;
+          const batchResult = await sendSmsBatch(
+            settings.smsConfig,
+            targetsToSend.map((t) => t.phone),
+            smsText
+          );
+          smsNotifiedAt = nowIso;
+          smsStatus = batchResult.status;
 
-        const smsLog: SmsLog = {
-          id: `sms-${crypto.randomBytes(6).toString('hex')}`,
-          recipientGroup: `Absent Alert: ${className} (${sectionName}) · ${date}`,
-          recipientCount: batchResult.attemptedCount || phones.length,
-          message: smsText,
-          sentAt: nowIso,
-          status: batchResult.status,
-          provider: batchResult.provider,
-          deliveredCount: batchResult.deliveredCount,
-          failedCount: batchResult.failedCount,
-          ...(batchResult.errorSummary ? { errorSummary: batchResult.errorSummary } : {}),
-        };
-        await db.collection<SmsLog>(COLLECTIONS.SMS_LOGS).insertOne(smsLog);
+          // Mark notified when delivered or queued so we never double-text on re-save
+          if (batchResult.status === 'Delivered' || batchResult.status === 'Queued' || batchResult.status === 'Partial') {
+            for (const t of targetsToSend) {
+              smsNotifiedStudentIds.add(t.studentId);
+            }
+          }
 
-        smsFeedback = {
-          attempted: true,
-          status: batchResult.status,
-          deliveredCount: batchResult.deliveredCount,
-          failedCount: batchResult.failedCount,
-          absentCount: absentEntries.length,
-          message:
-            batchResult.status === 'Delivered'
-              ? `SMS delivered to ${batchResult.deliveredCount} guardian(s).`
-              : batchResult.status === 'Not Configured'
-              ? 'Attendance saved. Live SMS gateway is not configured on the server yet.'
-              : batchResult.errorSummary || `SMS status: ${batchResult.status}`,
-        };
+          const smsLog: SmsLog = {
+            id: `sms-${crypto.randomBytes(6).toString('hex')}`,
+            recipientGroup: `Absent Alert: ${className} (${sectionName})${periodSuffix} · ${date}${forceResendSms ? ' [RESEND]' : ''}`,
+            recipientCount: batchResult.attemptedCount || targetsToSend.length,
+            message: smsText,
+            sentAt: nowIso,
+            status: batchResult.status,
+            provider: batchResult.provider,
+            deliveredCount: batchResult.deliveredCount,
+            failedCount: batchResult.failedCount,
+            ...(batchResult.errorSummary ? { errorSummary: batchResult.errorSummary } : {}),
+          };
+          await db.collection<SmsLog>(COLLECTIONS.SMS_LOGS).insertOne(smsLog);
+
+          const dupNote =
+            skippedDuplicateCount > 0 ? ` (${skippedDuplicateCount} already notified skipped)` : '';
+          smsFeedback = {
+            attempted: true,
+            status: batchResult.status,
+            deliveredCount: batchResult.deliveredCount,
+            failedCount: batchResult.failedCount,
+            absentCount: absentEntries.length,
+            skippedDuplicateCount,
+            message:
+              batchResult.status === 'Delivered'
+                ? `SMS delivered to ${batchResult.deliveredCount} newly absent guardian(s)${dupNote}.`
+                : batchResult.status === 'Not Configured'
+                ? `Attendance saved. Live SMS gateway is not configured on the server yet${dupNote}.`
+                : `${batchResult.errorSummary || `SMS status: ${batchResult.status}`}${dupNote}`,
+          };
+        }
       }
     }
 
@@ -781,18 +996,38 @@ export async function POST(req: NextRequest) {
       group,
       sectionName,
       shift,
+      periodKey: effectivePeriodKey,
+      ...(ownership.periodMeta?.periodNumber ? { periodNumber: ownership.periodMeta.periodNumber } : {}),
+      ...(ownership.periodMeta?.periodLabel && policy.attendanceMode === 'period'
+        ? { periodLabel: ownership.periodMeta.periodLabel }
+        : {}),
+      ...(ownership.periodMeta?.subjectName && policy.attendanceMode === 'period'
+        ? { subjectName: ownership.periodMeta.subjectName }
+        : {}),
+      attendanceMode: policy.attendanceMode,
+      ...(ownership.ownerTeacherId ? { ownerTeacherId: ownership.ownerTeacherId } : {}),
+      ...(ownership.ownerTeacherName ? { ownerTeacherName: ownership.ownerTeacherName } : {}),
       takenById: session.userId,
       takenByName: actorName,
       takenByRole: session.role,
+      submittedAt: existing?.submittedAt || nowIso,
+      ...(policy.lockAfterSubmit && !existing?.lockedAt ? { lockedAt: nowIso } : existing?.lockedAt ? { lockedAt: existing.lockedAt } : {}),
       updatedAt: nowIso,
+      ...(isProxySubmission || existing?.isProxySubmission ? { isProxySubmission: isProxySubmission || existing?.isProxySubmission } : {}),
+      ...(holidayOverride || existing?.isHolidayOverride ? { isHolidayOverride: holidayOverride || existing?.isHolidayOverride } : {}),
       ...(smsNotifiedAt ? { smsNotifiedAt } : {}),
       ...(smsStatus ? { smsStatus } : {}),
+      smsNotifiedStudentIds: Array.from(smsNotifiedStudentIds),
       summary,
       entries: sortedEntries,
     };
 
+    const filter = existing
+      ? { id: existing.id }
+      : { date, className, group, sectionName, shift, periodKey: effectivePeriodKey };
+
     await db.collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS).updateOne(
-      { date, className, group, sectionName, shift },
+      filter,
       { $set: updatedRecord },
       { upsert: true }
     );
@@ -803,13 +1038,18 @@ export async function POST(req: NextRequest) {
       action: existing ? 'attendance.update' : 'attendance.create',
       targetType: 'attendance',
       targetId: recordId,
-      summary: `${existing ? 'Updated' : 'Recorded'} attendance for ${className} (${group} / ${sectionName}, ${shift}) on ${date}: P=${summary.present}, A=${summary.absent}, L=${summary.late}, LV=${summary.leave}`,
+      summary: `${existing ? 'Updated' : 'Recorded'} ${policy.attendanceMode === 'period' ? `${effectivePeriodKey} ` : ''}attendance for ${className} (${group} / ${sectionName}, ${shift}) on ${date}: P=${summary.present}, A=${summary.absent}, L=${summary.late}, LV=${summary.leave}${isProxySubmission ? ' [Proxy]' : ''}${holidayOverride ? ' [Holiday Override]' : ''}`,
       metadata: {
         date,
         className,
         group,
         sectionName,
         shift,
+        periodKey: effectivePeriodKey,
+        attendanceMode: policy.attendanceMode,
+        isProxySubmission,
+        holidayOverride,
+        forceResendSms,
         present: summary.present,
         absent: summary.absent,
         late: summary.late,

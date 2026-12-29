@@ -14,6 +14,7 @@ import {
 } from '@/lib/server/security';
 import { writeAuditLog } from '@/lib/server/audit-log';
 import { getSmsGatewayStatus, isSafeHttpsGatewayUrl } from '@/lib/server/sms-gateway';
+import { appendPaymentTransaction, computeDefaultDueDate, getTodayDateBD } from '@/lib/server/billing-ledger';
 import {
   SettingsDocument,
   StoredAdminUser,
@@ -458,6 +459,19 @@ export async function POST(req: NextRequest) {
           verifiedAt: nowIso,
         };
         await invoicesCol.updateOne({ id: invoiceId }, { $set: updated });
+        const appliedAmount = Math.max(0, nextPaid - (cleanExisting.paidAmount || 0));
+        if (appliedAmount > 0) {
+          await appendPaymentTransaction(db, {
+            invoice: updated,
+            kind: 'payment',
+            amount: appliedAmount,
+            method: method || 'Cash',
+            transactionId,
+            recordedBy: session?.username || 'Admin',
+            recordedByRole: session?.role || 'Admin',
+            recordedDate: getTodayDateBD(),
+          });
+        }
         await writeAuditLog(db, {
           req,
           session,
@@ -485,7 +499,11 @@ export async function POST(req: NextRequest) {
         month,
         academicYear: resolveDefaultBatchCycle(student.className, settings.instituteRules, clsObj || undefined),
         totalPayable: amount,
+        grossPayable: amount,
+        waiverTotal: 0,
         paidAmount: isAdmin ? amount : 0,
+        issuedDate: getTodayDateBD(),
+        dueDate: computeDefaultDueDate(month, 10, getTodayDateBD()),
         status: isAdmin ? 'Paid' : 'Pending Verification',
         ...(isAdmin
           ? { verifiedBy: session?.username || 'Admin', verifiedAt: nowIso }
@@ -495,6 +513,18 @@ export async function POST(req: NextRequest) {
         paymentDate: today,
       };
       await invoicesCol.insertOne(newInv);
+      if (isAdmin && amount > 0) {
+        await appendPaymentTransaction(db, {
+          invoice: newInv,
+          kind: 'payment',
+          amount,
+          method: method || 'Cash',
+          transactionId,
+          recordedBy: session?.username || 'Admin',
+          recordedByRole: session?.role || 'Admin',
+          recordedDate: getTodayDateBD(),
+        });
+      }
       await writeAuditLog(db, {
         req,
         session,

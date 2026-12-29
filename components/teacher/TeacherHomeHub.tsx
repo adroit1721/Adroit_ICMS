@@ -1,9 +1,10 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, useState, useEffect } from 'react';
 import {
   Bell,
   CalendarCheck,
+  CheckCircle2,
   ChevronRight,
   ClipboardEdit,
   Clock,
@@ -237,6 +238,47 @@ export default function TeacherHomeHub({
   const latestNotices = useMemo(() => (notices || []).slice(0, 3), [notices]);
   const firstName = (teacher.name || 'Teacher').split(' ')[0];
 
+  const [myAttStatus, setMyAttStatus] = useState<{
+    submittedSlots: number;
+    totalSlots: number;
+    pendingCount: number;
+    pendingLateFlagsCount: number;
+    isHolidayToday: boolean;
+    slots: Array<{
+      className: string;
+      sectionName: string;
+      shift: string;
+      attendanceMode: 'day' | 'period';
+      periodKey: string;
+      periodLabel: string;
+      isSubmitted: boolean;
+      proxyTeacherName: string | null;
+    }>;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/attendance/status', { cache: 'no-store', credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!active || !json?.summary) return;
+        setMyAttStatus({
+          submittedSlots: Number(json.summary.submittedSlots || 0),
+          totalSlots: Number(json.summary.totalSlots || 0),
+          pendingCount: Number(json.summary.pendingCount || 0),
+          pendingLateFlagsCount: Number(json.summary.pendingLateFlagsCount || 0),
+          isHolidayToday: Boolean(json.isHolidayToday),
+          slots: Array.isArray(json.slots) ? json.slots : [],
+        });
+      })
+      .catch(() => {
+        // Non-blocking hub enhancement
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   return (
     <div className="space-y-6">
       {/* Greeting Header Card */}
@@ -335,6 +377,54 @@ export default function TeacherHomeHub({
           </div>
         </button>
       </section>
+
+      {/* My Roll Call Today Strip */}
+      {myAttStatus && (myAttStatus.totalSlots > 0 || myAttStatus.isHolidayToday) && (
+        <section className="rounded-2xl bg-white border border-outline-variant/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-on-surface">
+              <CalendarCheck className="w-4 h-4 text-secondary shrink-0" />
+              <span>My Roll Call Today</span>
+              <span className="text-[11px] font-semibold text-on-surface-variant tabular-nums">
+                {myAttStatus.isHolidayToday
+                  ? 'Official Holiday (Locked)'
+                  : `${myAttStatus.submittedSlots}/${myAttStatus.totalSlots} submitted`}
+              </span>
+            </div>
+            {!myAttStatus.isHolidayToday && myAttStatus.slots.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {myAttStatus.slots.slice(0, 5).map((sl) => (
+                  <span
+                    key={`${sl.className}-${sl.sectionName}-${sl.shift}-${sl.periodKey}`}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold ${
+                      sl.isSubmitted
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-50 text-amber-900 border-amber-200'
+                    }`}
+                  >
+                    {sl.isSubmitted ? (
+                      <CheckCircle2 className="w-3 h-3" />
+                    ) : (
+                      <Clock className="w-3 h-3" />
+                    )}
+                    {sl.className} {sl.sectionName}
+                    {sl.attendanceMode === 'period' ? ` · ${sl.periodLabel}` : ''}
+                    {sl.proxyTeacherName ? ' (Proxy)' : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('attendance')}
+            className="min-h-[38px] px-3.5 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/30 text-xs font-bold text-on-surface inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+          >
+            <span>Open Roll Call</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </section>
+      )}
 
       {/* Main Two-Column Content */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

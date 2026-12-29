@@ -67,7 +67,18 @@ export default function StudentPortalPage() {
 
   // Fee Payment Checkout State (Private inside Student Portal)
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>('');
-  const [feePurpose, setFeePurpose] = useState('November 2024 Tuition Fee');
+  const [feePurpose, setFeePurpose] = useState(() => {
+    try {
+      const label = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Dhaka',
+        month: 'long',
+        year: 'numeric',
+      }).format(new Date());
+      return `${label} Tuition Fee`;
+    } catch {
+      return 'Monthly Tuition Fee';
+    }
+  });
   const [amount, setAmount] = useState('2400');
   const [gateway, setGateway] = useState<PaymentGateway>('bKash');
   const [trxId, setTrxId] = useState('');

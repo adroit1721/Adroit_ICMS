@@ -224,6 +224,13 @@ export default function MarksheetDesignerPanel({
     () => currentExam.studentMarksheetMeta || {}
   );
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [autoFillAttChecked, setAutoFillAttChecked] = useState(false);
+  const [attFromDate, setAttFromDate] = useState(() => {
+    const yr = new Date().getFullYear();
+    return `${yr}-01-01`;
+  });
+  const [attToDate, setAttToDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [attSyncBusy, setAttSyncBusy] = useState(false);
 
   // Reusable named preset state (centrally stored in CMSConfig.customMarksheetPresets)
   const [savedPresets, setSavedPresets] = useState<NamedMarksheetPreset[]>(
@@ -914,6 +921,55 @@ export default function MarksheetDesignerPanel({
     onToast(
       `Saved student transcript metadata & custom values for ${activeStudent?.fullName || 'student'}.`
     );
+  };
+
+  const handleSyncAttendanceToMarksheet = async () => {
+    if (!autoFillAttChecked) return;
+    setAttSyncBusy(true);
+    try {
+      const res = await fetch('/api/attendance/marksheet-sync', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'erp-client' },
+        body: JSON.stringify({
+          examId: currentExam.id,
+          fromDate: attFromDate,
+          toDate: attToDate,
+          apply: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onToast(data.error || 'Could not sync attendance.');
+        return;
+      }
+      if (data.computedMeta && typeof data.computedMeta === 'object') {
+        const nextMeta: Record<string, StudentMarksheetMeta> = { ...metaMap };
+        for (const [stuId, vals] of Object.entries(
+          data.computedMeta as Record<string, { workingDays: number; daysPresent: number }>
+        )) {
+          nextMeta[stuId] = {
+            ...(nextMeta[stuId] || {}),
+            workingDays: vals.workingDays,
+            daysPresent: vals.daysPresent,
+            autoFillAttendance: true,
+            attendanceFromDate: attFromDate,
+            attendanceToDate: attToDate,
+          };
+        }
+        setMetaMap(nextMeta);
+        onUpdateExam(currentExam.id, { studentMarksheetMeta: nextMeta });
+      }
+      onToast(
+        data.updatedCount > 0
+          ? `Auto-filled attendance for ${data.updatedCount} student(s) (${attFromDate} to ${attToDate}).`
+          : 'No recorded attendance found in that date range.'
+      );
+    } catch {
+      onToast('Network error while syncing attendance.');
+    } finally {
+      setAttSyncBusy(false);
+    }
   };
 
   // Bio Matrix Helpers
@@ -4004,6 +4060,44 @@ export default function MarksheetDesignerPanel({
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Save Student Data</span>
               </button>
+            </div>
+
+            {/* Optional Attendance Auto-Fill Checkbox (Unchecked by default) */}
+            <div className="p-3 rounded-xl bg-surface-container-low/70 border border-outline-variant/25 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-on-surface cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoFillAttChecked}
+                  onChange={(e) => setAutoFillAttChecked(e.target.checked)}
+                  className="w-4 h-4 rounded accent-primary-container"
+                />
+                <span>Auto-fill Working Days &amp; Days Present from Daily Attendance</span>
+              </label>
+              {autoFillAttChecked && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={attFromDate}
+                    onChange={(e) => setAttFromDate(e.target.value)}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-outline-variant/30 text-xs font-mono tabular-nums"
+                  />
+                  <span className="text-[11px] text-on-surface-variant">to</span>
+                  <input
+                    type="date"
+                    value={attToDate}
+                    onChange={(e) => setAttToDate(e.target.value)}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-outline-variant/30 text-xs font-mono tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    disabled={attSyncBusy}
+                    onClick={handleSyncAttendanceToMarksheet}
+                    className="px-3 py-1.5 rounded-lg bg-primary-container text-on-primary text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {attSyncBusy ? 'Syncing...' : 'Sync All Students'}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">

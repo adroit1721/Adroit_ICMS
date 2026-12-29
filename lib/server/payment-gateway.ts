@@ -5,6 +5,7 @@ import { MfsGatewayConfig, StudentInvoice } from '@/lib/types';
 import { isSafeHttpsGatewayUrl } from './sms-gateway';
 import { writeAuditLog } from './audit-log';
 import { stripMongoDoc } from './erp-repository';
+import { appendPaymentTransaction, getTodayDateBD } from './billing-ledger';
 
 export interface ServerMfsCapabilities {
   bkashLive: boolean;
@@ -382,7 +383,19 @@ export async function settleVerifiedInvoicePayment(
   };
 
   await invoicesCol.updateOne({ id: params.invoiceId }, { $set: updated });
+  await appendPaymentTransaction(db, {
+    invoice: updated,
+    kind: 'payment',
+    amount: Math.min(params.amount, Math.max(0, clean.totalPayable - (clean.paidAmount || 0)) || params.amount),
+    method: params.method,
+    transactionId: params.transactionId,
+    recordedBy: params.verifiedBy,
+    recordedByRole: 'Gateway',
+    recordedDate: getTodayDateBD(),
+    reason: `Automated gateway verification (${params.method})`,
+  });
   await bumpSyncVersion(db, 'invoices');
+  await bumpSyncVersion(db, 'billing');
   await writeAuditLog(db, {
     action: 'payment.gateway_settled',
     targetType: 'invoice',

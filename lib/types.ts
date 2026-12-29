@@ -670,6 +670,10 @@ export interface AcademicClass {
   examVenue?: string;
   totalMarks?: number;
   passMarks?: number;
+  attendanceMode?: AttendanceMode;
+  dayAttendanceOwnerMode?: DayAttendanceOwnerMode;
+  lockAttendanceAfterSubmit?: boolean;
+  classTeacherMappings?: SectionClassTeacherMapping[];
 }
 
 export interface AcademicSessionItem {
@@ -728,6 +732,10 @@ export interface InstituteRules {
   teacherIdPrefix?: string;
   staffIdPrefix?: string;
   studentSchemaConfig?: StudentSchemaConfig;
+  defaultAttendanceMode?: AttendanceMode;
+  dayAttendanceOwnerMode?: DayAttendanceOwnerMode;
+  lockAttendanceAfterSubmit?: boolean;
+  periodToDayRollupRule?: PeriodRollupRule;
 }
 
 export interface GroupPeriodAssignment {
@@ -1114,6 +1122,9 @@ export interface StudentMarksheetMeta {
   studentType?: string;
   meritPositionOverride?: string;
   customValues?: Record<string, string>;
+  autoFillAttendance?: boolean;
+  attendanceFromDate?: string;
+  attendanceToDate?: string;
 }
 
 export interface SavedTabulationRecord {
@@ -1502,9 +1513,13 @@ export interface StudentInvoice {
   feeCategory?: 'Tuition' | 'Admission' | 'Re-admission' | 'Other';
   applicationId?: string;
   feeBreakdown?: AdmissionFeeItem[];
+  grossPayable?: number;
+  waiverTotal?: number;
   totalPayable: number;
   paidAmount: number;
-  status: 'Paid' | 'Partial' | 'Unpaid' | 'Pending Verification';
+  status: 'Paid' | 'Partial' | 'Unpaid' | 'Pending Verification' | 'Waived';
+  issuedDate?: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD
   submittedAmount?: number;
   submittedAt?: string;
   verifiedBy?: string;
@@ -1556,12 +1571,27 @@ export interface AdminUserAccount {
 
 export type AttendanceStatus = 'P' | 'A' | 'L' | 'LV';
 
+export type AttendanceMode = 'day' | 'period';
+
+export type DayAttendanceOwnerMode = 'class_teacher' | 'first_period';
+
+export type PeriodRollupRule = 'first_period' | 'majority' | 'any_present';
+
+export interface SectionClassTeacherMapping {
+  shift: ShiftType;
+  group: AcademicGroup | string;
+  sectionName: string;
+  teacherId: string;
+  teacherName?: string;
+}
+
 export interface AttendanceEntry {
   studentId: string;
   rollNumber: string;
   fullName: string;
   status: AttendanceStatus;
   remark?: string;
+  leaveRequestId?: string;
 }
 
 export interface AttendanceRecord {
@@ -1571,12 +1601,24 @@ export interface AttendanceRecord {
   group: string;
   sectionName: string;
   shift: ShiftType;
+  periodKey?: string; // 'DAY' for day-wise, period ID/label for period-wise
+  periodNumber?: number;
+  periodLabel?: string;
+  subjectName?: string;
+  attendanceMode?: AttendanceMode;
+  ownerTeacherId?: string;
+  ownerTeacherName?: string;
   takenById: string;
   takenByName: string;
   takenByRole: string;
+  submittedAt?: string;
+  lockedAt?: string;
   updatedAt: string;
+  isProxySubmission?: boolean;
+  isHolidayOverride?: boolean;
   smsNotifiedAt?: string;
   smsStatus?: SmsLog['status'];
+  smsNotifiedStudentIds?: string[];
   summary: {
     present: number;
     absent: number;
@@ -1585,4 +1627,151 @@ export interface AttendanceRecord {
     total: number;
   };
   entries: AttendanceEntry[];
+}
+
+export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface LeaveRequest {
+  id: string;
+  studentId: string;
+  studentName: string;
+  rollNumber?: string;
+  className: string;
+  group: string;
+  sectionName: string;
+  shift: ShiftType;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  totalWorkingDays: number;
+  reason: string;
+  attachmentNote?: string;
+  status: LeaveRequestStatus;
+  reviewedBy?: string;
+  reviewedById?: string;
+  reviewedRole?: string;
+  reviewRemark?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AttendanceProxyAssignment {
+  id: string;
+  kind: 'proxy';
+  date: string;
+  className: string;
+  group: string;
+  sectionName: string;
+  shift: ShiftType;
+  periodKey: string; // 'DAY' or period key
+  proxyTeacherId: string;
+  proxyTeacherName: string;
+  assignedById: string;
+  assignedByName: string;
+  reason?: string;
+  createdAt: string;
+}
+
+export interface LateArrivalFlag {
+  id: string;
+  kind: 'late_flag';
+  date: string;
+  className: string;
+  group: string;
+  sectionName: string;
+  shift: ShiftType;
+  studentId: string;
+  studentName: string;
+  rollNumber?: string;
+  flaggedByTeacherId: string;
+  flaggedByTeacherName: string;
+  periodLabel?: string;
+  note?: string;
+  status: 'pending' | 'accepted' | 'dismissed';
+  resolvedByName?: string;
+  resolvedAt?: string;
+  createdAt: string;
+}
+
+export type FeeHeadFrequency = 'monthly' | 'annual' | 'one_time' | 'exam';
+
+export interface FeeHead {
+  id: string;
+  code: string; // e.g. 'TUITION', 'SESSION', 'EXAM', 'LAB'
+  name: string;
+  banglaName?: string;
+  frequency: FeeHeadFrequency;
+  defaultAmount: number;
+  isActive: boolean;
+  order: number;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClassFeeStructureItem {
+  feeHeadId: string;
+  feeHeadCode?: string;
+  feeHeadName: string;
+  amount: number;
+  frequency: FeeHeadFrequency;
+}
+
+export interface ClassFeeStructure {
+  id: string;
+  className: string;
+  academicYear: string;
+  items: ClassFeeStructureItem[];
+  dueDayOfMonth?: number; // 1–28, defaults to 10
+  lateFeeAmount?: number;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type PaymentTransactionKind = 'payment' | 'waiver' | 'reversal';
+
+export type PaymentLedgerMethod =
+  | 'Cash'
+  | 'bKash'
+  | 'Nagad'
+  | 'Rocket'
+  | 'Bank'
+  | 'Waiver'
+  | 'Reversal';
+
+export interface PaymentKhatAllocation {
+  feeHeadId?: string;
+  label: string;
+  amount: number;
+}
+
+/**
+ * Append-only immutable financial ledger record stored in `payment_transactions`.
+ * Reversals never mutate or delete prior entries; instead a new `kind: 'reversal'`
+ * entry referencing `reversesTxId` is appended.
+ */
+export interface PaymentTransaction {
+  id: string;
+  receiptNo: string;
+  invoiceId: string;
+  invoiceNo: string;
+  studentId: string;
+  studentName: string;
+  rollNumber: number;
+  className: string;
+  sectionName: string;
+  academicYear: string;
+  month: string;
+  kind: PaymentTransactionKind;
+  amount: number; // Always positive BDT; sign/effect determined by `kind` & `reversesKind`
+  reversesTxId?: string;
+  reversesKind?: 'payment' | 'waiver';
+  method: PaymentLedgerMethod;
+  transactionId?: string;
+  khatAllocations: PaymentKhatAllocation[];
+  reason?: string;
+  recordedDate: string; // YYYY-MM-DD (Asia/Dhaka)
+  recordedBy: string;
+  recordedByRole: string;
+  createdAt: string; // ISO timestamp
 }

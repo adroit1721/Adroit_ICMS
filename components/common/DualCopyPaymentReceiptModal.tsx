@@ -34,8 +34,9 @@ interface ReceiptHalfProps {
   categoryLabel: string;
   paymentMethod: string;
   trxId: string;
-  statusLabel: 'PAID' | 'PENDING VERIFICATION' | 'PAYABLE AT OFFICE';
+  statusLabel: 'PAID' | 'WAIVED' | 'PENDING VERIFICATION' | 'PAYABLE AT OFFICE';
   breakdown: AdmissionFeeItem[];
+  waiverTotal?: number;
   totalPayable: number;
   paidAmount: number;
   qrDataUrl: string;
@@ -59,6 +60,7 @@ function ReceiptHalf({
   trxId,
   statusLabel,
   breakdown,
+  waiverTotal = 0,
   totalPayable,
   paidAmount,
   qrDataUrl,
@@ -67,7 +69,7 @@ function ReceiptHalf({
   signatoryDesignation,
 }: ReceiptHalfProps) {
   const dueAmount = Math.max(0, totalPayable - paidAmount);
-  const isPaid = statusLabel === 'PAID';
+  const isPaid = statusLabel === 'PAID' || statusLabel === 'WAIVED';
 
   return (
     <div className="border-2 border-slate-900 rounded-lg p-3.5 bg-white text-slate-900 flex flex-col justify-between h-[136mm] box-border">
@@ -181,9 +183,19 @@ function ReceiptHalf({
             ))}
           </tbody>
           <tfoot>
+            {waiverTotal > 0 && (
+              <tr className="border-t border-slate-300 text-amber-900 bg-amber-50/40">
+                <td colSpan={2} className="py-1 px-2 text-right uppercase text-[9px] font-semibold">
+                  Less: Approved Waiver / Concession
+                </td>
+                <td className="py-1 px-2 text-right font-mono tabular-nums font-semibold">
+                  -৳{waiverTotal.toLocaleString()}.00
+                </td>
+              </tr>
+            )}
             <tr className="border-t-2 border-slate-800 bg-slate-50 font-bold">
               <td colSpan={2} className="py-1.5 px-2 text-right uppercase text-[9.5px] text-slate-700">
-                Total Fee Payable
+                {waiverTotal > 0 ? 'Net Fee Payable' : 'Total Fee Payable'}
               </td>
               <td className="py-1.5 px-2 text-right font-mono tabular-nums text-xs text-slate-950">
                 ৳{totalPayable.toLocaleString()}.00
@@ -311,12 +323,15 @@ export default function DualCopyPaymentReceiptModal({
     invoice?.paymentMethod || application?.paymentSummary?.paymentChannel || 'Cash';
   const trxId = invoice?.transactionId || application?.paymentSummary?.trxId || '';
 
+  const isWaived = invoice?.status === 'Waived';
   const isPaid =
     invoice?.status === 'Paid' ||
     application?.paymentSummary?.paymentStatus === 'Paid' ||
     (totalPayable > 0 && paidAmount >= totalPayable);
 
-  const statusLabel: ReceiptHalfProps['statusLabel'] = isPaid
+  const statusLabel: ReceiptHalfProps['statusLabel'] = isWaived
+    ? 'WAIVED'
+    : isPaid
     ? 'PAID'
     : paymentMethod === 'bKash' || paymentMethod === 'Nagad' || paymentMethod === 'Rocket'
     ? 'PENDING VERIFICATION'
@@ -346,6 +361,7 @@ export default function DualCopyPaymentReceiptModal({
     trxId,
     statusLabel,
     breakdown,
+    waiverTotal: invoice?.waiverTotal || 0,
     totalPayable,
     paidAmount,
     qrDataUrl: qrUrl,

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useERPStore } from '@/lib/store';
 import { isTeachingStaff } from '@/lib/teacher-helpers';
 import { AdminTab } from './AdminSidebar';
+import TodayAttendanceStatusCard from './TodayAttendanceStatusCard';
 
 interface DashboardTabProps {
   setActiveTab: (tab: AdminTab) => void;
@@ -246,6 +247,9 @@ function DashboardTabInner({ setActiveTab }: DashboardTabProps) {
           </div>
         </div>
       </section>
+
+      {/* Today's Live Attendance Status Card */}
+      <TodayAttendanceStatusCard onOpenAttendance={() => setActiveTab('attendance')} />
 
       {/* Interactive Card: Public Website Status & CMS Controls */}
       <section className="rounded-3xl bg-surface-container-lowest/85 backdrop-blur-2xl p-8 shadow-sm">
