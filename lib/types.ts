@@ -355,6 +355,10 @@ export interface Teacher {
     subjectId: string;
     subjectName: string;
   }>;
+  isHeadOfInstitution?: boolean;
+  headRoleLabel?: string;
+  headAssignedAt?: string;
+  headAssignedBy?: string;
 }
 
 export interface StructuredAddress {

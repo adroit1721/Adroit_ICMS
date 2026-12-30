@@ -1928,6 +1928,10 @@ export async function POST(req: NextRequest) {
           updatedAt: now,
         };
         delete (created as unknown as Record<string, unknown>).systemPin;
+        delete created.isHeadOfInstitution;
+        delete created.headRoleLabel;
+        delete created.headAssignedAt;
+        delete created.headAssignedBy;
 
         await col.insertOne(created);
         const syncVersion = await bumpSyncVersion(db, 'teachers');
@@ -1953,6 +1957,10 @@ export async function POST(req: NextRequest) {
         delete patch.createdAt;
         delete (patch as Record<string, unknown>).systemPin;
         delete (patch as Record<string, unknown>).systemPinEnc;
+        delete patch.isHeadOfInstitution;
+        delete patch.headRoleLabel;
+        delete patch.headAssignedAt;
+        delete patch.headAssignedBy;
 
         if ('staffCategory' in updates && updates.staffCategory) {
           patch.staffCategory = normalizeTeacherCategory(updates.staffCategory);

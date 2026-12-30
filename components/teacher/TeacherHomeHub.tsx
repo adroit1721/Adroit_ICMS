@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState, useEffect } from 'react';
+import Link from 'next/link';
 import {
   Bell,
   CalendarCheck,
@@ -10,6 +11,7 @@ import {
   Clock,
   GraduationCap,
   KeyRound,
+  Shield,
   User,
 } from 'lucide-react';
 import { ClassRoutineDay, Exam, Notice, Teacher } from '@/lib/types';
@@ -311,7 +313,16 @@ export default function TeacherHomeHub({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {teacher.isHeadOfInstitution && (
+            <Link
+              href="/head-of-institute"
+              className="min-h-[44px] flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <Shield className="w-4 h-4" />
+              <span>{teacher.headRoleLabel || 'Head of Institute'}</span>
+            </Link>
+          )}
           <button
             type="button"
             onClick={() => onNavigate('attendance')}

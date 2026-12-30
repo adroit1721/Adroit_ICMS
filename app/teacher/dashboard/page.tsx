@@ -14,6 +14,7 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  Shield,
   UploadCloud,
   User,
 } from 'lucide-react';
@@ -1203,6 +1204,18 @@ export default function TeacherDashboardPage() {
         </nav>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {currentTeacher.isHeadOfInstitution && (
+            <Link
+              href="/head-of-institute"
+              className="px-2.5 sm:px-3 py-2 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap"
+              title={`Switch to ${currentTeacher.headRoleLabel || 'Head of Institute'} Mode`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">
+                {currentTeacher.headRoleLabel || 'Head of Institute'}
+              </span>
+            </Link>
+          )}
           <div className="hidden sm:block">
             <PWAInstallButton
               compact

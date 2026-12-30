@@ -5,6 +5,7 @@ import { useERPStore } from '@/lib/store';
 import { AdminUserAccount, InstituteRules } from '@/lib/types';
 import { formatStudentSystemId } from '@/lib/student-schema';
 import StudentSchemaManagerModal from './StudentSchemaManagerModal';
+import HeadOfInstituteSettingsCard from './HeadOfInstituteSettingsCard';
 
 interface HealthDiagnostics {
   mongoConfigured: boolean;
@@ -33,6 +34,7 @@ const VERCEL_ENV_KEYS = [
 export default function SystemTab() {
   const {
     state,
+    authSession,
     dbStatus,
     addAdminUser,
     updateAdminUser,
@@ -579,6 +581,11 @@ export default function SystemTab() {
           ))}
         </div>
       </div>
+
+      {/* Head of Institute Role & Private App (Super Admin Only) */}
+      {authSession?.role === 'Admin' && (
+        <HeadOfInstituteSettingsCard onTeachersChanged={() => void refreshFromServer()} />
+      )}
 
       {/* RBAC Administrative Users Table */}
       <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 overflow-hidden">

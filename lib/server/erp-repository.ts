@@ -59,6 +59,10 @@ export interface SettingsDocument {
   admissionFormConfig: AdmissionFormConfig;
   mfsConfig: MfsGatewayConfig;
   smsConfig: SmsGatewayConfig;
+  headAppInstallTokenHash?: string;
+  headAppInstallTokenExpiresAt?: string;
+  headAppInstallCreatedBy?: string;
+  headAppInstallCreatedAt?: string;
   updatedAt: string;
 }
 
