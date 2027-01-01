@@ -102,6 +102,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
+    // Strict RBAC: back-office staff (Accountant, Institute Manager, Exam Controller) cannot change their own password
+    if (session.role !== 'Admin') {
+      return NextResponse.json(
+        { error: 'Only the Super Admin can change passwords for role-based staff accounts.' },
+        { status: 403 }
+      );
+    }
+
     const adminCol = db.collection<StoredAdminUser>(COLLECTIONS.ADMIN_USERS);
     const adm = await adminCol.findOne({ id: session.userId });
     if (!adm || !verifyPassword(currentPassword, adm.passwordHash || adm.password)) {

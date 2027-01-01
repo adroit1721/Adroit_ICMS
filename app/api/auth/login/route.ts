@@ -9,6 +9,7 @@ import {
   verifyPassword,
 } from '@/lib/server/security';
 import { StoredAdminUser, StoredStudent, StoredTeacher } from '@/lib/server/erp-repository';
+import { resolveEffectivePermissions } from '@/lib/rbac';
 import { checkRateLimitDistributed, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { writeAuditLog } from '@/lib/server/audit-log';
 
@@ -124,8 +125,12 @@ export async function POST(req: NextRequest) {
         actorOverride: { portal: 'admin', id: user.id, name: user.username, role: user.role },
         metadata: { rememberMe },
       });
+      const permissions = resolveEffectivePermissions(user.role, user.permissions);
       const token = signSessionToken(sessionPayload, maxAgeSeconds);
-      const res = NextResponse.json({ ok: true, session: sessionPayload });
+      const res = NextResponse.json({
+        ok: true,
+        session: { ...sessionPayload, permissions },
+      });
       attachSessionCookie(res, token, maxAgeSeconds);
       return res;
     }

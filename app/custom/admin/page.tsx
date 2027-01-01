@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useERPStore } from '@/lib/store';
+import { resolveEffectivePermissions } from '@/lib/rbac';
 import AdminSidebar, { AdminTab } from '@/components/admin/AdminSidebar';
 import AdminHeader from '@/components/admin/AdminHeader';
 import DashboardTab from '@/components/admin/DashboardTab';
@@ -20,12 +21,28 @@ import DailyAttendancePanel from '@/components/common/DailyAttendancePanel';
 
 export default function CustomAdminPage() {
   const router = useRouter();
-  const { state, isHydrated, dbStatus, clearDbError } = useERPStore();
+  const { state, authSession, isHydrated, dbStatus, clearDbError } = useERPStore();
   const { cmsConfig, currentUser } = state;
+
+  const allowedTabs = useMemo<AdminTab[]>(() => {
+    const role = authSession?.portal === 'admin' ? authSession.role : currentUser.role;
+    const customPerms = authSession?.portal === 'admin' ? authSession.permissions : undefined;
+    return resolveEffectivePermissions(role, customPerms);
+  }, [authSession, currentUser.role]);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
+
+  const effectiveTab: AdminTab | null = allowedTabs.includes(activeTab)
+    ? activeTab
+    : (allowedTabs[0] ?? null);
+
+  const navigateTab = (tab: AdminTab) => {
+    if (allowedTabs.includes(tab)) {
+      setActiveTab(tab);
+    }
+  };
 
   useEffect(() => {
     if (isHydrated && (!currentUser || !currentUser.isLoggedIn)) {
@@ -49,11 +66,12 @@ export default function CustomAdminPage() {
         <div className="absolute bottom-10 right-10 w-[450px] h-[450px] bg-primary-fixed/20 rounded-full blur-[120px]" />
       </div>
 
-      {/* Responsive Fixed Aside / Sidebar */}
+      {/* Responsive Fixed Aside / Sidebar (strictly filtered by permitted modules) */}
       <AdminSidebar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        activeTab={effectiveTab ?? 'dashboard'}
+        setActiveTab={navigateTab}
         crestUrl={cmsConfig.crestUrl}
+        allowedTabs={allowedTabs}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         desktopCollapsed={desktopSidebarCollapsed}
@@ -66,16 +84,16 @@ export default function CustomAdminPage() {
           desktopSidebarCollapsed ? 'lg:pl-0' : 'lg:pl-64'
         } print:pl-0 flex flex-col min-h-screen transition-all duration-200`}
       >
-        {/* Responsive Fixed Administrative Header */}
+        {/* Responsive Fixed Administrative Header (shows Institute Logo, not Head Teacher photo) */}
         <AdminHeader
-          principalName={cmsConfig.principalName}
-          principalPhotoUrl={cmsConfig.principalPhotoUrl}
+          crestUrl={cmsConfig.crestUrl}
           isAdmissionOpen={cmsConfig.isAdmissionOpen}
           isResultsPublished={cmsConfig.isResultsPublished}
+          allowedTabs={allowedTabs}
           onToggleMobileSidebar={() => setMobileSidebarOpen((p) => !p)}
           desktopSidebarCollapsed={desktopSidebarCollapsed}
           onToggleDesktopSidebar={() => setDesktopSidebarCollapsed((p) => !p)}
-          onNavigateTab={setActiveTab}
+          onNavigateTab={navigateTab}
         />
 
         {/* Dynamic Main Workspace Area */}
@@ -95,18 +113,34 @@ export default function CustomAdminPage() {
               </button>
             </div>
           )}
-          {activeTab === 'dashboard' && <DashboardTab setActiveTab={setActiveTab} />}
-          {activeTab === 'cms' && <CMSTab />}
-          {activeTab === 'academics' && <AcademicsSetupTab />}
-          {activeTab === 'students' && <StudentsTab />}
-          {activeTab === 'attendance' && <DailyAttendancePanel mode="admin" />}
-          {activeTab === 'teachers' && <TeachersTab />}
-          {activeTab === 'admissions' && <AdmissionsTab />}
-          {activeTab === 'examinations' && <ExaminationsTab />}
-          {activeTab === 'documents' && <DocumentsTab />}
-          {activeTab === 'billing' && <BillingTab />}
-          {activeTab === 'sms' && <SmsTab />}
-          {activeTab === 'system' && <SystemTab />}
+
+          {!effectiveTab ? (
+            <div className="max-w-lg mx-auto mt-16 p-8 rounded-3xl bg-white border border-outline-variant/25 text-center space-y-2 shadow-sm">
+              <h2 className="text-base font-bold text-on-surface">No Modules Assigned</h2>
+              <p className="text-xs text-on-surface-variant leading-relaxed">
+                Your account does not currently have access to any ERP module. Please contact the Super Admin to assign permissions.
+              </p>
+            </div>
+          ) : (
+            <>
+              {effectiveTab === 'dashboard' && allowedTabs.includes('dashboard') && (
+                <DashboardTab setActiveTab={navigateTab} />
+              )}
+              {effectiveTab === 'cms' && allowedTabs.includes('cms') && <CMSTab />}
+              {effectiveTab === 'academics' && allowedTabs.includes('academics') && <AcademicsSetupTab />}
+              {effectiveTab === 'students' && allowedTabs.includes('students') && <StudentsTab />}
+              {effectiveTab === 'attendance' && allowedTabs.includes('attendance') && (
+                <DailyAttendancePanel mode="admin" />
+              )}
+              {effectiveTab === 'teachers' && allowedTabs.includes('teachers') && <TeachersTab />}
+              {effectiveTab === 'admissions' && allowedTabs.includes('admissions') && <AdmissionsTab />}
+              {effectiveTab === 'examinations' && allowedTabs.includes('examinations') && <ExaminationsTab />}
+              {effectiveTab === 'documents' && allowedTabs.includes('documents') && <DocumentsTab />}
+              {effectiveTab === 'billing' && allowedTabs.includes('billing') && <BillingTab />}
+              {effectiveTab === 'sms' && allowedTabs.includes('sms') && <SmsTab />}
+              {effectiveTab === 'system' && allowedTabs.includes('system') && <SystemTab />}
+            </>
+          )}
         </main>
       </div>
     </div>

@@ -22,6 +22,7 @@ import {
   StoredTeacher,
   cleanupCmsRemovedMedia,
   cleanupExamRemovedMedia,
+  enrichAdminSessionFromDb,
   ensureSettingsDoc,
   resetOperationalDataInDb,
   sanitizeAdminUserOut,
@@ -30,6 +31,12 @@ import {
   seedNctbPresetsToDb,
   stripMongoDoc,
 } from '@/lib/server/erp-repository';
+import {
+  ASSIGNABLE_ADMIN_ROLES,
+  getRequiredModuleForMutation,
+  resolveEffectivePermissions,
+  sanitizePermissionList,
+} from '@/lib/rbac';
 import { invalidatePublicBrandingCache } from '@/lib/server/public-branding';
 import { DEFAULT_SITE_LOADER_CONFIG } from '@/lib/defaults';
 import type {
@@ -350,12 +357,17 @@ export async function POST(req: NextRequest) {
 
     // Fee payment recording (Admin settles as Paid/Partial; Student submits as Pending Verification only)
     if (action === 'recordFeePayment') {
-      const isAdmin = hasAdminRole(session, ['Admin', 'Accountant']);
+      const liveAdm = session?.portal === 'admin' ? await enrichAdminSessionFromDb(db, session) : null;
+      const isAdmin = Boolean(
+        liveAdm &&
+          (liveAdm.role === 'Admin' ||
+            resolveEffectivePermissions(liveAdm.role, liveAdm.permissions).includes('billing'))
+      );
       const studentId = typeof payload.studentId === 'string' ? payload.studentId.trim() : '';
       const allowedByStudent = session?.portal === 'student' && session.userId === studentId;
       if (!allowedByStudent && !isAdmin) {
         return NextResponse.json(
-          { error: 'Only Admin, Accountant, or the student account may submit a payment.' },
+          { error: 'Only Admin, Accountant (Billing permission), or the student account may submit a payment.' },
           { status: 403 }
         );
       }
@@ -625,12 +637,17 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Teacher or Admin: saveMarkEntries
+    // Teacher or Admin with Examination permission: saveMarkEntries
     if (action === 'saveMarkEntries') {
       const isTeacher = session?.portal === 'teacher';
-      const isAdmin = isAdminSession(session);
+      const liveAdm = session?.portal === 'admin' ? await enrichAdminSessionFromDb(db, session) : null;
+      const isAdmin = Boolean(
+        liveAdm &&
+          (liveAdm.role === 'Admin' ||
+            resolveEffectivePermissions(liveAdm.role, liveAdm.permissions).includes('examinations'))
+      );
       if (!isTeacher && !isAdmin) {
-        return NextResponse.json({ error: 'Faculty or Admin login required.' }, { status: 403 });
+        return NextResponse.json({ error: 'Faculty or Examination-authorized Admin login required.' }, { status: 403 });
       }
 
       const entries = Array.isArray(payload.entries) ? (payload.entries as Array<Partial<MarkEntry>>) : [];
@@ -765,12 +782,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, syncVersion });
     }
 
-    // Teacher (lock only assigned class/group/section roster) or Admin (lock subject roster)
+    // Teacher (lock only assigned class/group/section roster) or Admin with Examination permission
     if (action === 'lockExamRoster') {
       const isTeacher = session?.portal === 'teacher';
-      const isAdmin = isAdminSession(session);
-      if (!isTeacher && !isAdmin) {
-        return NextResponse.json({ error: 'Faculty or Admin login required.' }, { status: 403 });
+      const liveAdm = session?.portal === 'admin' ? await enrichAdminSessionFromDb(db, session) : null;
+      const isExamAdmin = Boolean(
+        liveAdm &&
+          (liveAdm.role === 'Admin' ||
+            resolveEffectivePermissions(liveAdm.role, liveAdm.permissions).includes('examinations'))
+      );
+      if (!isTeacher && !isExamAdmin) {
+        return NextResponse.json({ error: 'Faculty or Examination-authorized Admin login required.' }, { status: 403 });
       }
       const examId = String(payload.examId || '').trim();
       const subjectId = String(payload.subjectId || '').trim();
@@ -818,46 +840,38 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, syncVersion });
     }
 
-    // All remaining actions require Admin / Manager / Accountant session
-    if (!isAdminSession(session)) {
+    // All remaining actions require active back-office Admin / Role-Based session
+    const liveAdminSession = await enrichAdminSessionFromDb(db, session);
+    if (!liveAdminSession || !isAdminSession(liveAdminSession)) {
       return NextResponse.json({ error: 'Administrative authorization required.' }, { status: 403 });
     }
 
-    // Enforce granular role-based separation of duties across back-office roles
-    const SUPER_ADMIN_ONLY_ACTIONS = new Set([
-      'addAdminUser',
-      'updateAdminUser',
-      'deleteAdminUser',
-      'resetOperationalData',
-      'updateMfsConfig',
-      'updateSmsConfig',
-      'updateInstituteRules',
-    ]);
-    const FINANCE_ACTIONS = new Set([
-      'createInvoice',
-      'generateBulkInvoices',
-      'verifyAdmissionPaymentAndFinalize',
-    ]);
+    // Strict least-privilege module check resolved live from DB (immediate revocation!)
+    const requiredModule = getRequiredModuleForMutation(action);
+    const effectivePerms = resolveEffectivePermissions(
+      liveAdminSession.role,
+      liveAdminSession.permissions
+    );
+    const isPermitted =
+      liveAdminSession.role === 'Admin' ||
+      (requiredModule !== 'super_admin' && effectivePerms.includes(requiredModule));
 
-    const allowedRoles: readonly AdminRole[] = SUPER_ADMIN_ONLY_ACTIONS.has(action)
-      ? ['Admin']
-      : FINANCE_ACTIONS.has(action)
-      ? ['Admin', 'Accountant']
-      : ['Admin', 'Institute Manager'];
-
-    if (!hasAdminRole(session, allowedRoles)) {
+    if (!isPermitted) {
       await writeAuditLog(db, {
         req,
-        session,
+        session: liveAdminSession,
         action: 'auth.access_denied',
         targetType: 'mutation',
         targetId: action,
-        summary: `Role "${session?.role}" denied access to action "${action}"`,
-        metadata: { action, requiredRoles: allowedRoles.join(',') },
+        summary: `Role "${liveAdminSession.role}" denied access to action "${action}" (requires ${requiredModule})`,
+        metadata: { action, requiredModule },
       });
       return NextResponse.json(
         {
-          error: `Permission denied: "${action}" requires ${allowedRoles.join(' or ')} role.`,
+          error:
+            requiredModule === 'super_admin'
+              ? `Permission denied: "${action}" requires Super Admin role.`
+              : `Permission denied: "${action}" requires "${requiredModule}" module access.`,
         },
         { status: 403 }
       );
@@ -3719,7 +3733,7 @@ export async function POST(req: NextRequest) {
       }
 
       case 'addAdminUser': {
-        if (session?.role !== 'Admin') {
+        if (liveAdminSession.role !== 'Admin') {
           return NextResponse.json({ error: 'Only Super Admin may create admin users.' }, { status: 403 });
         }
         const u = (payload.user || {}) as Partial<AdminUserAccount> & Omit<AdminUserAccount, 'id'>;
@@ -3728,25 +3742,32 @@ export async function POST(req: NextRequest) {
         if (!username || password.length < 4) {
           return NextResponse.json({ error: 'Username and password (min 4 chars) required.' }, { status: 400 });
         }
+        const safeRole: AdminRole =
+          u.role && (ASSIGNABLE_ADMIN_ROLES as readonly string[]).includes(u.role)
+            ? u.role
+            : 'Institute Manager';
         const now = new Date().toISOString();
         const created: StoredAdminUser = {
           id: resolveClientOrGeneratedId(u.id, 'adm'),
           username,
           fullName: String(u.fullName || username).trim(),
-          role: u.role || 'Institute Manager',
+          role: safeRole,
           active: u.active !== false,
           password: '',
           passwordHash: hashPassword(password),
           createdAt: now,
           updatedAt: now,
         };
+        if (safeRole !== 'Admin' && Array.isArray(u.permissions)) {
+          created.permissions = sanitizePermissionList(u.permissions).filter((id) => id !== 'system');
+        }
         await db.collection<StoredAdminUser>(COLLECTIONS.ADMIN_USERS).insertOne(created);
         const syncVersion = await bumpSyncVersion(db, 'admin_users');
         return NextResponse.json({ ok: true, data: sanitizeAdminUserOut(created), syncVersion });
       }
 
       case 'updateAdminUser': {
-        if (session?.role !== 'Admin') {
+        if (liveAdminSession.role !== 'Admin') {
           return NextResponse.json({ error: 'Only Super Admin may update admin users.' }, { status: 403 });
         }
         const id = String(payload.id || '').trim();
@@ -3769,27 +3790,43 @@ export async function POST(req: NextRequest) {
           }
         }
 
+        const nextRole: AdminRole =
+          updates.role && (ASSIGNABLE_ADMIN_ROLES as readonly string[]).includes(updates.role)
+            ? updates.role
+            : targetUser.role;
         const patch: Partial<StoredAdminUser> = {
           updatedAt: new Date().toISOString(),
         };
         if (typeof updates.fullName === 'string') patch.fullName = updates.fullName.trim();
-        if (updates.role) patch.role = updates.role;
+        if (updates.role && (ASSIGNABLE_ADMIN_ROLES as readonly string[]).includes(updates.role)) {
+          patch.role = nextRole;
+        }
         if (typeof updates.active === 'boolean') patch.active = updates.active;
         if (typeof updates.password === 'string' && updates.password.trim()) {
           patch.passwordHash = hashPassword(updates.password.trim());
           patch.password = '';
         }
-        await adminCol.updateOne({ id }, { $set: patch });
+        if (nextRole !== 'Admin' && Array.isArray(updates.permissions)) {
+          patch.permissions = sanitizePermissionList(updates.permissions).filter(
+            (perm) => perm !== 'system'
+          );
+        }
+        await adminCol.updateOne(
+          { id },
+          nextRole === 'Admin'
+            ? { $set: patch, $unset: { permissions: '' } }
+            : { $set: patch }
+        );
         const syncVersion = await bumpSyncVersion(db, 'admin_users');
         return NextResponse.json({ ok: true, syncVersion });
       }
 
       case 'deleteAdminUser': {
-        if (session?.role !== 'Admin') {
+        if (liveAdminSession.role !== 'Admin') {
           return NextResponse.json({ error: 'Only Super Admin may remove admin users.' }, { status: 403 });
         }
         const id = String(payload.id || '').trim();
-        if (id === session.userId) {
+        if (id === liveAdminSession.userId) {
           return NextResponse.json({ error: 'Cannot delete your own active session account.' }, { status: 400 });
         }
         await db.collection(COLLECTIONS.ADMIN_USERS).deleteOne({ id });

@@ -1705,8 +1705,9 @@ export interface AdminUserAccount {
   username: string;
   fullName: string;
   password: string;
-  role: 'Admin' | 'Institute Manager' | 'Accountant';
+  role: 'Admin' | 'Institute Manager' | 'Accountant' | 'Exam Controller';
   active: boolean;
+  permissions?: import('./rbac').AdminTabId[];
 }
 
 export type AttendanceStatus = 'P' | 'A' | 'L' | 'LV';

@@ -32,6 +32,7 @@ import { COLLECTIONS, bumpSyncVersion, getSyncMeta, isMongoConfigured } from './
 import { decryptAdminPin, isAdminSession, VerifiedSession } from './security';
 import { isCloudinaryConfigured, destroyManyCloudinaryAssets, collectStudentMediaEntries, collectTeacherMediaEntries, collectExamMediaIds, collectCmsMediaIds, collectNoticeMediaEntries } from './cloudinary';
 import { sanitizeMfsConfigForScope, sanitizeSmsConfigForScope } from './config-sanitizer';
+import { resolveEffectivePermissions, sanitizePermissionList } from '@/lib/rbac';
 
 export interface StoredAdminUser extends AdminUserAccount {
   passwordHash?: string;
@@ -87,13 +88,33 @@ export function stripMongoDoc<T extends Record<string, unknown>>(doc: T): Omit<T
 
 export function sanitizeAdminUserOut(user: StoredAdminUser): AdminUserAccount {
   const clean = stripMongoDoc(user as unknown as Record<string, unknown>) as unknown as StoredAdminUser;
-  return {
+  const base: AdminUserAccount = {
     id: clean.id,
     username: clean.username,
     fullName: clean.fullName,
     password: '', // Never expose password or hash to client
     role: clean.role,
     active: clean.active,
+  };
+  if (clean.role !== 'Admin' && Array.isArray(clean.permissions)) {
+    base.permissions = sanitizePermissionList(clean.permissions).filter((id) => id !== 'system');
+  }
+  return base;
+}
+
+export async function enrichAdminSessionFromDb(
+  db: Db,
+  session: VerifiedSession | null
+): Promise<VerifiedSession | null> {
+  if (!session || session.portal !== 'admin') return session;
+  const adminUser = await db
+    .collection<StoredAdminUser>(COLLECTIONS.ADMIN_USERS)
+    .findOne({ id: session.userId });
+  if (!adminUser || !adminUser.active) return null;
+  return {
+    ...session,
+    role: adminUser.role,
+    permissions: resolveEffectivePermissions(adminUser.role, adminUser.permissions),
   };
 }
 
@@ -334,23 +355,80 @@ export async function buildBootstrapPayload(db: Db, session: VerifiedSession | n
   let adminUsers: AdminUserAccount[] = [];
   let publishedResults: ExamResultRecord[] = [];
 
-  if (adminAuth && session?.role === 'Accountant') {
-    const [rawTeachers, rawStudents, rawAdmissions, rawInvoices] = await Promise.all([
+  const liveSession = await enrichAdminSessionFromDb(db, session);
+  const livePerms =
+    liveSession?.portal === 'admin'
+      ? resolveEffectivePermissions(liveSession.role, liveSession.permissions)
+      : [];
+  const canBilling = liveSession?.role === 'Admin' || livePerms.includes('billing');
+  const canExams = liveSession?.role === 'Admin' || livePerms.includes('examinations');
+  const canSms = liveSession?.role === 'Admin' || livePerms.includes('sms');
+  const canStudentsOrDocs =
+    liveSession?.role === 'Admin' ||
+    livePerms.includes('students') ||
+    livePerms.includes('documents') ||
+    livePerms.includes('attendance') ||
+    livePerms.includes('admissions') ||
+    canBilling ||
+    canExams;
+
+  if (adminAuth && liveSession && liveSession.role !== 'Admin') {
+    const [
+      rawTeachers,
+      rawStudents,
+      rawAdmissions,
+      rawMarks,
+      rawInvoices,
+      rawSmsLogs,
+      rawPubResults,
+    ] = await Promise.all([
       db.collection<StoredTeacher>(COLLECTIONS.TEACHERS).find({}).toArray(),
-      db.collection<StoredStudent>(COLLECTIONS.STUDENTS).find({}).toArray(),
-      db.collection<AdmissionApplication>(COLLECTIONS.ADMISSIONS).find({}).toArray(),
-      db.collection<StudentInvoice>(COLLECTIONS.INVOICES).find({}).sort({ paymentDate: -1, invoiceNo: -1 }).toArray(),
+      canStudentsOrDocs
+        ? db.collection<StoredStudent>(COLLECTIONS.STUDENTS).find({}).toArray()
+        : Promise.resolve([]),
+      canBilling || livePerms.includes('admissions')
+        ? db.collection<AdmissionApplication>(COLLECTIONS.ADMISSIONS).find({}).toArray()
+        : Promise.resolve([]),
+      canExams
+        ? db.collection<MarkEntry>(COLLECTIONS.MARK_ENTRIES).find({}).toArray()
+        : Promise.resolve([]),
+      canBilling
+        ? db.collection<StudentInvoice>(COLLECTIONS.INVOICES).find({}).sort({ paymentDate: -1, invoiceNo: -1 }).toArray()
+        : Promise.resolve([]),
+      canSms
+        ? db.collection<SmsLog>(COLLECTIONS.SMS_LOGS).find({}).sort({ sentAt: -1, id: -1 }).limit(200).toArray()
+        : Promise.resolve([]),
+      canExams
+        ? db.collection<ExamResultRecord>(COLLECTIONS.PUBLISHED_RESULTS).find({}).toArray()
+        : Promise.resolve([]),
     ]);
 
-    teachers = rawTeachers.map((t) => sanitizeTeacherOut(t, 'public'));
+    teachers = rawTeachers.map((t) =>
+      sanitizeTeacherOut(t, livePerms.includes('teachers') ? 'admin' : 'public')
+    );
     students = rawStudents.map((s) => sanitizeStudentOut(s, 'admin'));
-    admissions = rawAdmissions.map((a) => stripMongoDoc(a as unknown as Record<string, unknown>) as unknown as AdmissionApplication);
-    exams = rawExams.map((e) => ({
-      ...stripMongoDoc(e as unknown as Record<string, unknown>),
-      savedTabulation: undefined,
-    }) as unknown as Exam);
-    invoices = rawInvoices.map((i) => stripMongoDoc(i as unknown as Record<string, unknown>) as unknown as StudentInvoice);
-  } else if (adminAuth) {
+    admissions = rawAdmissions.map(
+      (a) => stripMongoDoc(a as unknown as Record<string, unknown>) as unknown as AdmissionApplication
+    );
+    exams = canExams
+      ? rawExams.map((e) => stripMongoDoc(e as unknown as Record<string, unknown>) as unknown as Exam)
+      : rawExams.map((e) => ({
+          ...stripMongoDoc(e as unknown as Record<string, unknown>),
+          savedTabulation: undefined,
+        }) as unknown as Exam);
+    markEntries = rawMarks.map(
+      (m) => stripMongoDoc(m as unknown as Record<string, unknown>) as unknown as MarkEntry
+    );
+    invoices = rawInvoices.map(
+      (i) => stripMongoDoc(i as unknown as Record<string, unknown>) as unknown as StudentInvoice
+    );
+    smsLogs = rawSmsLogs.map(
+      (l) => stripMongoDoc(l as unknown as Record<string, unknown>) as unknown as SmsLog
+    );
+    publishedResults = rawPubResults.map(
+      (r) => stripMongoDoc(r as unknown as Record<string, unknown>) as unknown as ExamResultRecord
+    );
+  } else if (adminAuth && liveSession?.role === 'Admin') {
     const [rawTeachers, rawStudents, rawAdmissions, rawMarks, rawInvoices, rawSmsLogs, rawAdmins, rawPubResults] =
       await Promise.all([
         db.collection<StoredTeacher>(COLLECTIONS.TEACHERS).find({}).toArray(),
@@ -499,7 +577,7 @@ export async function buildBootstrapPayload(db: Db, session: VerifiedSession | n
       syncVersion: syncMeta.version,
       lastUpdatedAt: syncMeta.updatedAt,
     } satisfies DbStatusSummary,
-    session,
+    session: liveSession,
   };
 }
 

@@ -24,6 +24,7 @@ interface AdminSidebarProps {
   activeTab: AdminTab;
   setActiveTab: (tab: AdminTab) => void;
   crestUrl: string;
+  allowedTabs?: AdminTab[];
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   desktopCollapsed?: boolean;
@@ -34,6 +35,7 @@ export default function AdminSidebar({
   activeTab,
   setActiveTab,
   crestUrl,
+  allowedTabs,
   mobileOpen = false,
   onCloseMobile,
   desktopCollapsed = false,
@@ -43,7 +45,7 @@ export default function AdminSidebar({
   const { state, logout } = useERPStore();
   const pendingAdmissions = state.admissions.filter((a) => a.status !== 'Admitted').length;
 
-  const navItems: Array<{
+  const allNavItems: Array<{
     id: AdminTab;
     label: string;
     icon: string;
@@ -67,6 +69,10 @@ export default function AdminSidebar({
     { id: 'sms', label: 'SMS Management', icon: 'sms' },
     { id: 'system', label: 'Settings & Users', icon: 'manage_accounts' },
   ];
+
+  const navItems = allowedTabs
+    ? allNavItems.filter((item) => allowedTabs.includes(item.id))
+    : allNavItems;
 
   return (
     <>

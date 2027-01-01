@@ -13,6 +13,7 @@ export interface VerifiedSession {
   userId: string;
   username: string;
   role: SessionPortalRole;
+  permissions?: import('@/lib/rbac').AdminTabId[];
   exp: number;
 }
 
@@ -268,13 +269,16 @@ export function sanitizeSafeUrl(raw?: string | null): string {
   }
 }
 
-export type AdminRole = 'Admin' | 'Institute Manager' | 'Accountant';
+export type AdminRole = 'Admin' | 'Institute Manager' | 'Accountant' | 'Exam Controller';
 
 export function isAdminSession(session: VerifiedSession | null): boolean {
   return Boolean(
     session &&
       session.portal === 'admin' &&
-      (session.role === 'Admin' || session.role === 'Institute Manager' || session.role === 'Accountant')
+      (session.role === 'Admin' ||
+        session.role === 'Institute Manager' ||
+        session.role === 'Accountant' ||
+        session.role === 'Exam Controller')
   );
 }
 

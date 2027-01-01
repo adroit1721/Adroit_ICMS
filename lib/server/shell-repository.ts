@@ -8,6 +8,7 @@ import { COLLECTIONS, getSyncMeta, isMongoConfigured } from './mongodb';
 import { isCloudinaryConfigured } from './cloudinary';
 import {
   DbStatusSummary,
+  enrichAdminSessionFromDb,
   ensureSettingsDoc,
   stripMongoDoc,
 } from './erp-repository';
@@ -50,8 +51,9 @@ export async function buildShellPayload(
   db: Db,
   session: VerifiedSession | null
 ): Promise<ShellPayload> {
-  const adminAuth = isAdminSession(session);
-  const teacherAuth = session?.portal === 'teacher';
+  const liveSession = await enrichAdminSessionFromDb(db, session);
+  const adminAuth = isAdminSession(liveSession);
+  const teacherAuth = liveSession?.portal === 'teacher';
 
   const [
     settings,
@@ -98,7 +100,7 @@ export async function buildShellPayload(
   ]);
 
   return {
-    session,
+    session: liveSession,
     dbStatus: {
       mongoConfigured: isMongoConfigured(),
       mongoConnected: isMongoConfigured(),

@@ -3,13 +3,14 @@
 import { useState } from 'react';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { useERPStore } from '@/lib/store';
+import BrandCrest from '@/components/common/BrandCrest';
 import { AdminTab } from './AdminSidebar';
 
 interface AdminHeaderProps {
-  principalName: string;
-  principalPhotoUrl: string;
+  crestUrl: string;
   isAdmissionOpen: boolean;
   isResultsPublished: boolean;
+  allowedTabs?: AdminTab[];
   onToggleMobileSidebar?: () => void;
   desktopSidebarCollapsed?: boolean;
   onToggleDesktopSidebar?: () => void;
@@ -17,10 +18,10 @@ interface AdminHeaderProps {
 }
 
 export default function AdminHeader({
-  principalName,
-  principalPhotoUrl,
+  crestUrl,
   isAdmissionOpen,
   isResultsPublished,
+  allowedTabs,
   onToggleMobileSidebar,
   desktopSidebarCollapsed = false,
   onToggleDesktopSidebar,
@@ -29,9 +30,22 @@ export default function AdminHeader({
   const { state } = useERPStore();
   const [showNotif, setShowNotif] = useState(false);
 
-  const pendingAdmissions = state.admissions.filter((a) => a.status !== 'Admitted').length;
-  const pendingUpdates = state.students.filter((s) => s.updateRequestStatus === 'Pending').length;
-  const unpaidInvoices = state.invoices.filter((i) => i.status !== 'Paid').length;
+  const canSee = (tab: AdminTab) => !allowedTabs || allowedTabs.includes(tab);
+  const canCms = canSee('cms');
+  const canAdmissions = canSee('admissions');
+  const canStudents = canSee('students');
+  const canBilling = canSee('billing');
+  const hasAnyNotif = canAdmissions || canStudents || canBilling;
+
+  const pendingAdmissions = canAdmissions
+    ? state.admissions.filter((a) => a.status !== 'Admitted').length
+    : 0;
+  const pendingUpdates = canStudents
+    ? state.students.filter((s) => s.updateRequestStatus === 'Pending').length
+    : 0;
+  const unpaidInvoices = canBilling
+    ? state.invoices.filter((i) => i.status !== 'Paid').length
+    : 0;
 
   return (
     <header
@@ -78,89 +92,95 @@ export default function AdminHeader({
 
       {/* Right Controls */}
       <div className="flex items-center gap-3 sm:gap-4 shrink-0 relative">
-        {/* Live Broadcast Status Badge */}
-        <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 text-emerald-800 font-label-sm text-label-sm font-semibold">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span>CMS Live</span>
-          <span className="text-emerald-700/60 font-normal">
-            ({isAdmissionOpen ? 'Admissions Open' : 'Closed'} &bull; {isResultsPublished ? 'Results Live' : 'Draft'})
-          </span>
-        </div>
+        {/* Live Broadcast Status Badge (only for roles with CMS access) */}
+        {canCms && (
+          <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 text-emerald-800 font-label-sm text-label-sm font-semibold">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span>CMS Live</span>
+            <span className="text-emerald-700/60 font-normal">
+              ({isAdmissionOpen ? 'Admissions Open' : 'Closed'} &bull; {isResultsPublished ? 'Results Live' : 'Draft'})
+            </span>
+          </div>
+        )}
 
+        {/* Notification Bell (only shows alerts for permitted modules) */}
+        {hasAnyNotif && (
+          <div className="relative">
+            <button
+              onClick={() => setShowNotif((prev) => !prev)}
+              className="p-2 rounded-xl bg-surface-container-low hover:bg-surface-container text-on-surface-variant hover:text-on-surface transition-all relative cursor-pointer"
+              type="button"
+              aria-label="Notifications"
+            >
+              <span className="material-symbols-outlined text-[20px]">notifications</span>
+              {(pendingAdmissions > 0 || pendingUpdates > 0 || unpaidInvoices > 0) && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-primary-container rounded-full" />
+              )}
+            </button>
 
-        {/* Notification Bell */}
-        <div className="relative">
-          <button
-            onClick={() => setShowNotif((prev) => !prev)}
-            className="p-2 rounded-xl bg-surface-container-low hover:bg-surface-container text-on-surface-variant hover:text-on-surface transition-all relative cursor-pointer"
-            type="button"
-            aria-label="Notifications"
-          >
-            <span className="material-symbols-outlined text-[20px]">notifications</span>
-            {(pendingAdmissions > 0 || pendingUpdates > 0) && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-primary-container rounded-full" />
-            )}
-          </button>
-
-          {showNotif && (
-            <div className="absolute right-0 top-12 w-72 bg-white rounded-2xl shadow-xl border border-outline-variant/30 p-3 z-50 space-y-2 text-xs">
-              <div className="font-bold text-on-surface pb-1 border-b border-outline-variant/20">
-                Action Alerts
+            {showNotif && (
+              <div className="absolute right-0 top-12 w-72 bg-white rounded-2xl shadow-xl border border-outline-variant/30 p-3 z-50 space-y-2 text-xs">
+                <div className="font-bold text-on-surface pb-1 border-b border-outline-variant/20">
+                  Action Alerts
+                </div>
+                {canAdmissions && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigateTab?.('admissions');
+                      setShowNotif(false);
+                    }}
+                    className="w-full text-left p-2 rounded-xl hover:bg-surface-container-low flex justify-between cursor-pointer"
+                  >
+                    <span>Pending Admissions</span>
+                    <strong className="text-primary-container">{pendingAdmissions}</strong>
+                  </button>
+                )}
+                {canStudents && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigateTab?.('students');
+                      setShowNotif(false);
+                    }}
+                    className="w-full text-left p-2 rounded-xl hover:bg-surface-container-low flex justify-between cursor-pointer"
+                  >
+                    <span>Profile Update Requests</span>
+                    <strong className="text-amber-700">{pendingUpdates}</strong>
+                  </button>
+                )}
+                {canBilling && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigateTab?.('billing');
+                      setShowNotif(false);
+                    }}
+                    className="w-full text-left p-2 rounded-xl hover:bg-surface-container-low flex justify-between cursor-pointer"
+                  >
+                    <span>Unpaid Fee Invoices</span>
+                    <strong className="text-red-700">{unpaidInvoices}</strong>
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigateTab?.('admissions');
-                  setShowNotif(false);
-                }}
-                className="w-full text-left p-2 rounded-xl hover:bg-surface-container-low flex justify-between cursor-pointer"
-              >
-                <span>Pending Admissions</span>
-                <strong className="text-primary-container">{pendingAdmissions}</strong>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigateTab?.('students');
-                  setShowNotif(false);
-                }}
-                className="w-full text-left p-2 rounded-xl hover:bg-surface-container-low flex justify-between cursor-pointer"
-              >
-                <span>Profile Update Requests</span>
-                <strong className="text-amber-700">{pendingUpdates}</strong>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigateTab?.('billing');
-                  setShowNotif(false);
-                }}
-                className="w-full text-left p-2 rounded-xl hover:bg-surface-container-low flex justify-between cursor-pointer"
-              >
-                <span>Unpaid Fee Invoices</span>
-                <strong className="text-red-700">{unpaidInvoices}</strong>
-              </button>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
-        {/* Profile Card */}
+        {/* Institute Logo & Signed-In Role Card */}
         <div className="flex items-center gap-2.5 pl-2 border-l border-outline-variant/30">
-          {principalPhotoUrl ? (
-            <img
-              alt={principalName}
-              className="w-8 h-8 rounded-full object-cover ring-2 ring-white/90 shadow-sm"
-              src={principalPhotoUrl}
-              referrerPolicy="no-referrer"
+          <div className="w-9 h-9 rounded-full bg-white border border-outline-variant/25 ring-2 ring-white/90 shadow-sm flex items-center justify-center overflow-hidden p-1 shrink-0">
+            <BrandCrest
+              crestUrl={crestUrl}
+              schoolName={state.cmsConfig.schoolName}
+              className="w-full h-full object-contain"
+              fallbackClassName="w-full h-full rounded-full bg-primary-fixed/60 text-primary-container flex items-center justify-center"
+              fallbackIconClassName="w-4 h-4"
             />
-          ) : (
-            <div className="w-8 h-8 rounded-full bg-primary-fixed/60 text-primary-container font-bold text-xs flex items-center justify-center ring-2 ring-white/90 shadow-sm shrink-0">
-              {(state.currentUser.username || principalName || 'AD').slice(0, 2).toUpperCase()}
-            </div>
-          )}
+          </div>
           <div className="hidden md:flex flex-col text-left">
             <span className="font-title-md text-title-md text-on-surface leading-tight text-sm font-semibold">
-              {state.currentUser.username || principalName}
+              {state.currentUser.username || state.cmsConfig.schoolName || 'Admin'}
             </span>
             <span className="font-label-sm text-label-sm text-on-surface-variant font-medium leading-tight text-[11px]">
               {state.currentUser.role || 'Administrator'}

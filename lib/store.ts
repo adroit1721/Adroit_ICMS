@@ -58,7 +58,12 @@ import {
 
 export const InitialCmsContext = createContext<CMSConfig | null>(null);
 
-export type UserRole = 'Admin' | 'Institute Manager' | 'Accountant' | 'Teacher';
+export type UserRole =
+  | 'Admin'
+  | 'Institute Manager'
+  | 'Accountant'
+  | 'Exam Controller'
+  | 'Teacher';
 
 export interface AuthUser {
   username: string;
@@ -71,6 +76,7 @@ export interface VerifiedClientSession {
   userId: string;
   username: string;
   role: UserRole | 'Student';
+  permissions?: import('./rbac').AdminTabId[];
   exp?: number;
 }
 

@@ -3,6 +3,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useERPStore } from '@/lib/store';
 import { AdminUserAccount, InstituteRules } from '@/lib/types';
+import {
+  ALL_ADMIN_PERMISSION_ITEMS,
+  AdminTabId,
+  DEFAULT_ROLE_PERMISSIONS,
+  getPermissionLabel,
+  resolveEffectivePermissions,
+} from '@/lib/rbac';
 import { formatStudentSystemId } from '@/lib/student-schema';
 import StudentSchemaManagerModal from './StudentSchemaManagerModal';
 import HeadOfInstituteSettingsCard from './HeadOfInstituteSettingsCard';
@@ -61,6 +68,12 @@ export default function SystemTab() {
   const [newFullName, setNewFullName] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<AdminUserAccount['role']>('Institute Manager');
+  const [newPermissions, setNewPermissions] = useState<AdminTabId[]>([
+    ...DEFAULT_ROLE_PERMISSIONS['Institute Manager'],
+  ]);
+  const [editingAccessUser, setEditingAccessUser] = useState<AdminUserAccount | null>(null);
+  const [editAccessRole, setEditAccessRole] = useState<AdminUserAccount['role']>('Institute Manager');
+  const [editAccessPerms, setEditAccessPerms] = useState<AdminTabId[]>([]);
   const [editingPassId, setEditingPassId] = useState<string | null>(null);
   const [tempPass, setTempPass] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -131,13 +144,25 @@ export default function SystemTab() {
       password: newPassword.trim(),
       role: newRole,
       active: true,
+      ...(newRole !== 'Admin' ? { permissions: newPermissions } : {}),
     });
     setNewUsername('');
     setNewFullName('');
     setNewPassword('');
+    setNewRole('Institute Manager');
+    setNewPermissions([...DEFAULT_ROLE_PERMISSIONS['Institute Manager']]);
     setShowAddUser(false);
     showNotice(`Created ${newRole} login account (${cleanUser}).`);
   };
+
+  const openEditAccess = (u: AdminUserAccount) => {
+    setEditingAccessUser(u);
+    setEditAccessRole(u.role);
+    setEditAccessPerms(resolveEffectivePermissions(u.role, u.permissions).filter((id) => id !== 'system'));
+  };
+
+  const togglePermInList = (list: AdminTabId[], perm: AdminTabId): AdminTabId[] =>
+    list.includes(perm) ? list.filter((p) => p !== perm) : [...list, perm];
 
   const handleSeedNctb = async () => {
     setSeedingNctb(true);
@@ -588,10 +613,8 @@ export default function SystemTab() {
         <HeadOfInstituteSettingsCard onTeachersChanged={() => void refreshFromServer()} />
       )}
 
-      {/* Optional Biometric Attendance Module (Disabled by Default) */}
-      {(authSession?.role === 'Admin' || authSession?.role === 'Institute Manager') && (
-        <BiometricSettingsCard />
-      )}
+      {/* Optional Biometric Attendance Module (Super Admin Only, Disabled by Default) */}
+      {authSession?.role === 'Admin' && <BiometricSettingsCard />}
 
       {/* RBAC Administrative Users Table */}
       <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 overflow-hidden">
@@ -612,6 +635,7 @@ export default function SystemTab() {
                 <th className="py-3 px-4 font-semibold">User ID</th>
                 <th className="py-3 px-4 font-semibold">Staff Name</th>
                 <th className="py-3 px-4 font-semibold">Assigned Role</th>
+                <th className="py-3 px-4 font-semibold">Permitted Access</th>
                 <th className="py-3 px-4 font-semibold">Password</th>
                 <th className="py-3 px-4 font-semibold">Status</th>
                 <th className="py-3 px-4 font-semibold text-right">Actions</th>
@@ -620,11 +644,34 @@ export default function SystemTab() {
             <tbody className="divide-y divide-outline-variant/15">
               {adminUsers.map((u) => {
                 const isLastActiveAdmin = u.role === 'Admin' && u.active && activeAdminCount <= 1;
+                const effectivePerms = resolveEffectivePermissions(u.role, u.permissions);
                 return (
                   <tr key={u.id} className="hover:bg-surface-container-low/40">
                     <td className="py-3.5 px-4 font-mono font-bold text-primary-container">{u.username}</td>
                     <td className="py-3.5 px-4 font-semibold text-on-surface">{u.fullName}</td>
-                    <td className="py-3.5 px-4 font-medium">{u.role}</td>
+                    <td className="py-3.5 px-4 font-medium whitespace-nowrap">{u.role}</td>
+                    <td className="py-3.5 px-4 max-w-[240px]">
+                      {u.role === 'Admin' ? (
+                        <span className="inline-flex px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                          Full Access (All Modules)
+                        </span>
+                      ) : effectivePerms.length === 0 ? (
+                        <span className="inline-flex px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-bold">
+                          No Modules Assigned
+                        </span>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {effectivePerms.map((perm) => (
+                            <span
+                              key={perm}
+                              className="inline-flex px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant text-[10px] font-semibold"
+                            >
+                              {getPermissionLabel(perm)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
                     <td className="py-3.5 px-4 font-mono">
                       {editingPassId === u.id ? (
                         <div className="flex items-center gap-1.5">
@@ -684,7 +731,16 @@ export default function SystemTab() {
                         {u.active ? 'Active' : 'Suspended'}
                       </button>
                     </td>
-                    <td className="py-3.5 px-4 text-right space-x-2">
+                    <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                      {!isLastActiveAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openEditAccess(u)}
+                          className="px-2.5 py-1 rounded-lg bg-primary-fixed/50 hover:bg-primary-fixed text-primary-container font-semibold cursor-pointer"
+                        >
+                          Edit Access
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -750,14 +806,54 @@ export default function SystemTab() {
                 <label className="block font-semibold mb-1">Role *</label>
                 <select
                   value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as AdminUserAccount['role'])}
+                  onChange={(e) => {
+                    const role = e.target.value as AdminUserAccount['role'];
+                    setNewRole(role);
+                    setNewPermissions(
+                      role === 'Admin'
+                        ? []
+                        : [...DEFAULT_ROLE_PERMISSIONS[role]].filter((id) => id !== 'system')
+                    );
+                  }}
                   className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
                 >
-                  <option value="Institute Manager">Institute Manager (SIS &amp; Exams)</option>
-                  <option value="Accountant">Accountant (Billing &amp; MFS)</option>
-                  <option value="Admin">Administrator (Full Access)</option>
+                  <option value="Institute Manager">Institute Manager (Students, Documents, CMS)</option>
+                  <option value="Accountant">Accountant (Billing &amp; MFS only)</option>
+                  <option value="Exam Controller">Exam Controller (Examination only)</option>
+                  <option value="Admin">Super Admin (Full Access)</option>
                 </select>
               </div>
+              {newRole !== 'Admin' && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="font-semibold">Permitted Modules</label>
+                    <span className="text-[10px] text-on-surface-variant">
+                      Role users cannot change passwords or settings
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto p-2.5 rounded-xl bg-surface-container-low/70 border border-outline-variant/25">
+                    {ALL_ADMIN_PERMISSION_ITEMS.filter((item) => item.id !== 'system').map((item) => (
+                      <label
+                        key={item.id}
+                        className="flex items-start gap-2 p-1.5 rounded-lg hover:bg-white cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={newPermissions.includes(item.id)}
+                          onChange={() =>
+                            setNewPermissions((prev) => togglePermInList(prev, item.id))
+                          }
+                          className="mt-0.5"
+                        />
+                        <span className="leading-tight">
+                          <span className="font-semibold block">{item.label}</span>
+                          <span className="text-[10px] text-on-surface-variant">{item.description}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div>
                 <label className="block font-semibold mb-1">Password *</label>
                 <input
@@ -779,6 +875,122 @@ export default function SystemTab() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Role & Granular Permissions Modal */}
+      {editingAccessUser && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest rounded-3xl p-6 max-w-lg w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-outline-variant/20 pb-3">
+              <div>
+                <h3 className="text-base font-bold">Edit Access: {editingAccessUser.fullName}</h3>
+                <p className="text-[11px] text-on-surface-variant font-mono">
+                  @{editingAccessUser.username} — changes apply immediately on next action
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAccessUser(null)}
+                className="p-1 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold mb-1">Assigned Role</label>
+                <select
+                  value={editAccessRole}
+                  onChange={(e) => {
+                    const role = e.target.value as AdminUserAccount['role'];
+                    setEditAccessRole(role);
+                    setEditAccessPerms(
+                      role === 'Admin'
+                        ? []
+                        : [...DEFAULT_ROLE_PERMISSIONS[role]].filter((id) => id !== 'system')
+                    );
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
+                >
+                  <option value="Institute Manager">Institute Manager (Students, Documents, CMS)</option>
+                  <option value="Accountant">Accountant (Billing &amp; MFS only)</option>
+                  <option value="Exam Controller">Exam Controller (Examination only)</option>
+                  <option value="Admin">Super Admin (Full Access)</option>
+                </select>
+              </div>
+
+              {editAccessRole === 'Admin' ? (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
+                  Super Admin holds full access to every module, password resets, and RBAC settings.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="font-semibold">Permitted Modules</label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditAccessPerms(
+                          [...DEFAULT_ROLE_PERMISSIONS[editAccessRole]].filter(
+                            (id) => id !== 'system'
+                          )
+                        )
+                      }
+                      className="text-[11px] font-semibold text-primary-container hover:underline cursor-pointer"
+                    >
+                      Reset to role defaults
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto p-2.5 rounded-xl bg-surface-container-low/70 border border-outline-variant/25">
+                    {ALL_ADMIN_PERMISSION_ITEMS.filter((item) => item.id !== 'system').map((item) => (
+                      <label
+                        key={item.id}
+                        className="flex items-start gap-2 p-1.5 rounded-lg hover:bg-white cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={editAccessPerms.includes(item.id)}
+                          onChange={() =>
+                            setEditAccessPerms((prev) => togglePermInList(prev, item.id))
+                          }
+                          className="mt-0.5"
+                        />
+                        <span className="leading-tight">
+                          <span className="font-semibold block">{item.label}</span>
+                          <span className="text-[10px] text-on-surface-variant">{item.description}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingAccessUser(null)}
+                  className="px-4 py-2 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateAdminUser(editingAccessUser.id, {
+                      role: editAccessRole,
+                      permissions: editAccessRole === 'Admin' ? undefined : editAccessPerms,
+                    });
+                    showNotice(`Updated access permissions for "${editingAccessUser.username}".`);
+                    setEditingAccessUser(null);
+                  }}
+                  className="px-5 py-2 rounded-xl bg-primary-container text-on-primary font-bold cursor-pointer"
+                >
+                  Save Access
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
