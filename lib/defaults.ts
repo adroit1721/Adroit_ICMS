@@ -303,6 +303,17 @@ export const DEFAULT_MFS_CONFIG: MfsGatewayConfig = {
   bkash: { enabled: false, merchantNumber: '', appKey: '', mode: 'Sandbox' },
   nagad: { enabled: false, merchantNumber: '', merchantId: '', mode: 'Sandbox' },
   rocket: { enabled: false, merchantNumber: '', billerId: '', mode: 'Sandbox' },
+  janataPay: { enabled: false, merchantId: '', accountNumber: '', mode: 'Sandbox' },
+  sslcommerz: { enabled: false, storeLabel: '', mode: 'Sandbox' },
+  bankSlip: {
+    enabled: false,
+    bankName: '',
+    accountName: '',
+    accountNumber: '',
+    branch: '',
+    routingNumber: '',
+  },
+  cashCounter: { enabled: true, instructions: 'Pay directly at the institute accounts counter.' },
 };
 
 export const DEFAULT_SMS_CONFIG: SmsGatewayConfig = {

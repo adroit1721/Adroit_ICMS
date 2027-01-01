@@ -8,6 +8,11 @@ import {
   validateSslCommerzTransaction,
   verifyPaymentWebhookSignature,
 } from '@/lib/server/payment-gateway';
+import {
+  isWebhookRequestIpAllowed,
+  verifyJanataPaySignature,
+} from '@/lib/server/payment-adapters';
+import { getClientIp } from '@/lib/server/rate-limit';
 import { StudentInvoice } from '@/lib/types';
 
 function redirectToPortal(req: NextRequest, status: 'success' | 'failed' | 'cancelled', reason?: string) {
@@ -76,10 +81,22 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const contentType = req.headers.get('content-type') || '';
   const db = await getDb();
+  const clientIp = getClientIp(req);
+  const queryProvider = (req.nextUrl.searchParams.get('provider') || '').trim().toLowerCase();
 
   try {
     // SSLCommerz IPN / success POST
     if (contentType.includes('application/x-www-form-urlencoded')) {
+      if (!isWebhookRequestIpAllowed(clientIp, 'sslcommerz')) {
+        await writeAuditLog(db, {
+          req,
+          action: 'payment.webhook_rejected',
+          targetType: 'payment_webhook',
+          targetId: 'sslcommerz-ip',
+          summary: `Rejected SSLCommerz IPN from non-allowlisted IP: ${clientIp}`,
+        });
+        return NextResponse.json({ error: 'IP address not allowlisted.' }, { status: 403 });
+      }
       const rawText = await req.text();
       const params = new URLSearchParams(rawText);
       const valId = (params.get('val_id') || '').trim();
@@ -118,10 +135,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, alreadySettled: Boolean(settled.alreadySettled) });
     }
 
-    // Signed JSON webhook (HMAC-SHA256 verification required)
+    // Signed JSON webhook (HMAC-SHA256 verification required + optional inbound IP allowlist)
+    const effectiveProvider = queryProvider || 'generic';
+    if (!isWebhookRequestIpAllowed(clientIp, effectiveProvider)) {
+      await writeAuditLog(db, {
+        req,
+        action: 'payment.webhook_rejected',
+        targetType: 'payment_webhook',
+        targetId: `${effectiveProvider}-ip`,
+        summary: `Rejected ${effectiveProvider} webhook from non-allowlisted IP: ${clientIp}`,
+      });
+      return NextResponse.json({ error: 'IP address not allowlisted.' }, { status: 403 });
+    }
+
     const rawBody = await req.text();
-    const signature = req.headers.get('x-webhook-signature');
-    if (!verifyPaymentWebhookSignature(rawBody, signature)) {
+    const signature = req.headers.get('x-webhook-signature') || req.headers.get('x-signature');
+    const isValidSig =
+      effectiveProvider === 'janatapay' || effectiveProvider === 'janata_pay'
+        ? verifyJanataPaySignature(rawBody, signature)
+        : verifyPaymentWebhookSignature(rawBody, signature);
+    if (!isValidSig) {
       await writeAuditLog(db, {
         req,
         action: 'payment.webhook_rejected',
@@ -147,8 +180,10 @@ export async function POST(req: NextRequest) {
       'Bank',
       'Cash',
     ]);
+    const fallbackMethod: NonNullable<StudentInvoice['paymentMethod']> =
+      effectiveProvider === 'janatapay' || effectiveProvider === 'janata_pay' ? 'Bank' : 'bKash';
     const method: NonNullable<StudentInvoice['paymentMethod']> =
-      payload.method && allowedMethods.has(payload.method) ? payload.method : 'bKash';
+      payload.method && allowedMethods.has(payload.method) ? payload.method : fallbackMethod;
 
     const settled = await settleVerifiedInvoicePayment(db, {
       invoiceId: String(payload.invoiceId || '').trim(),

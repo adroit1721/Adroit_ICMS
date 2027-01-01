@@ -13,8 +13,10 @@ import {
   getServerMfsCapabilities,
   initiateGatewayCheckout,
 } from '@/lib/server/payment-gateway';
+import { listEnabledPaymentChannels } from '@/lib/server/payment-adapters';
+import { sanitizeMfsConfigForScope } from '@/lib/server/config-sanitizer';
 import { finalizeAdmissionOrReAdmission } from '@/lib/server/admission-billing-service';
-import { StudentInvoice } from '@/lib/types';
+import { PaymentChannelId, StudentInvoice } from '@/lib/types';
 
 export async function GET(req: NextRequest) {
   try {
@@ -24,30 +26,15 @@ export async function GET(req: NextRequest) {
     const settings = await ensureSettingsDoc(db);
     const capabilities = getServerMfsCapabilities();
 
+    const enabledChannels = listEnabledPaymentChannels(settings.mfsConfig);
+
     if (!isStaff) {
-      // Public/student view: expose only capabilities and public merchant wallet numbers
+      // Public/student view: expose only capabilities, enabled channels, and non-sensitive wallet/bank info
       return NextResponse.json({
         ok: true,
         capabilities,
-        mfsConfig: {
-          defaultMonthlyFee: settings.mfsConfig.defaultMonthlyFee,
-          onlineCheckoutMode: settings.mfsConfig.onlineCheckoutMode,
-          bkash: {
-            enabled: settings.mfsConfig.bkash.enabled,
-            merchantNumber: settings.mfsConfig.bkash.merchantNumber,
-            mode: settings.mfsConfig.bkash.mode,
-          },
-          nagad: {
-            enabled: settings.mfsConfig.nagad.enabled,
-            merchantNumber: settings.mfsConfig.nagad.merchantNumber,
-            mode: settings.mfsConfig.nagad.mode,
-          },
-          rocket: {
-            enabled: settings.mfsConfig.rocket.enabled,
-            merchantNumber: settings.mfsConfig.rocket.merchantNumber,
-            mode: settings.mfsConfig.rocket.mode,
-          },
-        },
+        enabledChannels,
+        mfsConfig: sanitizeMfsConfigForScope(settings.mfsConfig, false),
         autoFeeReceiptSms: settings.smsConfig.autoFeeReceiptSms,
       });
     }
@@ -80,7 +67,7 @@ export async function POST(req: NextRequest) {
     const raw = await req.json();
     const body = sanitizeMongoInput(raw) as {
       action?: string;
-      channel?: 'bKash' | 'Nagad' | 'Rocket' | 'SSLCommerz' | 'Cash';
+      channel?: PaymentChannelId;
       applicationId?: string;
       invoiceId?: string;
       trxId?: string;
@@ -163,7 +150,10 @@ export async function POST(req: NextRequest) {
         applicationId: body.applicationId,
         verifiedBy: session?.username || 'Admin',
         markPaid: true,
-        paymentChannel: body.channel === 'SSLCommerz' ? 'bKash' : body.channel,
+        paymentChannel:
+          body.channel === 'SSLCommerz' || body.channel === 'JanataPay' || body.channel === 'Bank'
+            ? 'Online MFS'
+            : body.channel,
         trxId: body.trxId,
       });
       if (!res.ok) {

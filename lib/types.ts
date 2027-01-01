@@ -334,6 +334,7 @@ export interface Teacher {
   joiningDate?: string;
   employmentType?: 'Permanent' | 'Contractual' | 'Guest';
   shift?: ShiftType;
+  attendanceStartTime?: string; // Optional HH:mm override in Asia/Dhaka
   gender?: GenderType;
   dateOfBirth?: string;
   bloodGroup?: string;
@@ -741,6 +742,7 @@ export interface InstituteRules {
   dayAttendanceOwnerMode?: DayAttendanceOwnerMode;
   lockAttendanceAfterSubmit?: boolean;
   periodToDayRollupRule?: PeriodRollupRule;
+  biometricSettings?: BiometricSettings;
 }
 
 export interface GroupPeriodAssignment {
@@ -1536,12 +1538,144 @@ export interface StudentInvoice {
   invoiceDedupKey?: string;
 }
 
+export type PaymentChannelId =
+  | 'bKash'
+  | 'Nagad'
+  | 'Rocket'
+  | 'JanataPay'
+  | 'SSLCommerz'
+  | 'Bank'
+  | 'Cash';
+
 export interface MfsGatewayConfig {
   defaultMonthlyFee: number;
   onlineCheckoutMode?: 'manual-trx' | 'gateway-api';
   bkash: { enabled: boolean; merchantNumber: string; appKey: string; mode: 'Sandbox' | 'Live' };
   nagad: { enabled: boolean; merchantNumber: string; merchantId: string; mode: 'Sandbox' | 'Live' };
   rocket: { enabled: boolean; merchantNumber: string; billerId: string; mode: 'Sandbox' | 'Live' };
+  janataPay?: {
+    enabled: boolean;
+    merchantId: string;
+    accountNumber: string;
+    mode: 'Sandbox' | 'Live';
+  };
+  sslcommerz?: {
+    enabled: boolean;
+    storeLabel: string;
+    mode: 'Sandbox' | 'Live';
+  };
+  bankSlip?: {
+    enabled: boolean;
+    bankName: string;
+    accountName: string;
+    accountNumber: string;
+    branch: string;
+    routingNumber?: string;
+  };
+  cashCounter?: {
+    enabled: boolean;
+    instructions?: string;
+  };
+}
+
+export type BiometricVendor = 'zkteco' | 'hikvision' | 'generic';
+export type BiometricDeviceScope = 'staff' | 'students' | 'mixed';
+export type BiometricPunchDirection = 'in' | 'out' | 'unknown';
+export type BiometricPunchSource = 'push' | 'csv' | 'simulator';
+
+export interface BiometricSettings {
+  enabled: boolean;
+  gracePeriodMinutes: number;
+  absentCutoffTime: string; // HH:mm in Asia/Dhaka
+  morningStartTime?: string; // Default HH:mm for Morning shift
+  dayStartTime?: string; // Default HH:mm for Day shift
+  staffStartTime?: string; // Default HH:mm for Teachers & Staff
+  minCheckoutGapMinutes?: number; // Minimum gap between check-in and check-out
+  respectManualOverrides: boolean;
+  respectApprovedLeaves: boolean;
+  autoSyncToAttendanceSheet: boolean;
+}
+
+export type StaffAttendanceSource = 'biometric' | 'manual' | 'leave';
+
+export interface StaffAttendanceDeviceTrailItem {
+  deviceId: string;
+  deviceName: string;
+  time: string; // HH:mm:ss in Asia/Dhaka
+}
+
+export interface StaffAttendanceRecord {
+  id: string;
+  date: string; // YYYY-MM-DD in Asia/Dhaka
+  teacherId: string;
+  name: string;
+  employeeId?: string;
+  designation?: string;
+  staffCategory: 'Teacher' | 'Staff';
+  shift: ShiftType;
+  status: AttendanceStatus;
+  checkIn?: string; // HH:mm:ss
+  checkOut?: string; // HH:mm:ss
+  expectedStartTime: string; // HH:mm
+  lateMinutes: number;
+  workedMinutes: number;
+  punchCount: number;
+  deviceTrail: StaffAttendanceDeviceTrailItem[];
+  source: StaffAttendanceSource;
+  overrideReason?: string;
+  updatedBy?: string;
+  updatedAt: string;
+}
+
+export interface BiometricDevice {
+  id: string;
+  name: string;
+  vendor: BiometricVendor;
+  serialNumber: string;
+  scope: BiometricDeviceScope;
+  shift: ShiftType;
+  shiftStartTime: string; // HH:mm in Asia/Dhaka
+  location?: string;
+  enabled: boolean;
+  tokenPrefix: string;
+  lastSeenAt?: string;
+  lastPunchCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BiometricMapping {
+  id: string;
+  deviceId: string; // BiometricDevice.id or 'ALL'
+  deviceUserId: string;
+  targetType: 'student' | 'teacher';
+  targetId: string;
+  targetName: string;
+  codeOrRoll?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BiometricPunchEvent {
+  id: string;
+  dedupKey: string;
+  deviceId: string;
+  deviceSerial: string;
+  vendor: BiometricVendor;
+  deviceUserId: string;
+  punchedAt: string; // ISO string
+  date: string; // YYYY-MM-DD in Asia/Dhaka
+  time: string; // HH:mm:ss in Asia/Dhaka
+  direction: BiometricPunchDirection;
+  verifyMode?: string;
+  source: BiometricPunchSource;
+  mappedTargetType?: 'student' | 'teacher';
+  mappedTargetId?: string;
+  mappedTargetName?: string;
+  status: 'applied' | 'unmapped' | 'ignored' | 'duplicate';
+  classifiedStatus?: 'P' | 'L';
+  note?: string;
+  createdAt: string;
 }
 
 export interface SmsGatewayConfig {

@@ -32,6 +32,7 @@ import {
 import AttendanceAlertsView from './AttendanceAlertsView';
 import LeaveRequestsPanel from './LeaveRequestsPanel';
 import AttendancePolicyPanel from './AttendancePolicyPanel';
+import StaffAttendancePanel from '@/components/attendance/StaffAttendancePanel';
 
 interface DailyAttendancePanelProps {
   mode: 'admin' | 'teacher';
@@ -153,7 +154,7 @@ const STATUS_META: Record<
   },
 };
 
-type AttendanceSubTab = 'take' | 'monthly' | 'alerts' | 'leaves' | 'policy';
+type AttendanceSubTab = 'take' | 'monthly' | 'staff' | 'alerts' | 'leaves' | 'policy';
 
 export default function DailyAttendancePanel({ mode, teacher }: DailyAttendancePanelProps) {
   const { state } = useERPStore();
@@ -779,6 +780,7 @@ export default function DailyAttendancePanel({ mode, teacher }: DailyAttendanceP
             [
               { id: 'take', label: 'Roll Call', icon: CalendarCheck },
               { id: 'monthly', label: 'Monthly', icon: BarChart3 },
+              ...(mode === 'admin' ? [{ id: 'staff', label: 'Teachers & Staff', icon: Users }] : []),
               { id: 'alerts', label: 'Alerts', icon: AlertTriangle },
               { id: 'leaves', label: 'Leaves', icon: ClipboardList },
               ...(mode === 'admin' ? [{ id: 'policy', label: 'Policy', icon: Settings2 }] : []),
@@ -812,6 +814,9 @@ export default function DailyAttendancePanel({ mode, teacher }: DailyAttendanceP
 
       {/* LEAVES TAB */}
       {subTab === 'leaves' && <LeaveRequestsPanel mode={mode} />}
+
+      {/* TEACHERS & STAFF TAB (Admin only) */}
+      {subTab === 'staff' && mode === 'admin' && <StaffAttendancePanel />}
 
       {/* POLICY TAB (Admin only) */}
       {subTab === 'policy' && mode === 'admin' && <AttendancePolicyPanel />}

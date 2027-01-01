@@ -6,15 +6,28 @@ import { isSafeHttpsGatewayUrl } from './sms-gateway';
 import { writeAuditLog } from './audit-log';
 import { stripMongoDoc } from './erp-repository';
 import { appendPaymentTransaction, getTodayDateBD } from './billing-ledger';
+import {
+  getPaymentProviderRegistry,
+  getPaymentProxyStatus,
+  initiateJanataPayCheckout,
+  isJanataPayEnvConfigured,
+  type PaymentProviderCapability,
+} from './payment-adapters';
+import type { PaymentChannelId } from '@/lib/types';
 
 export interface ServerMfsCapabilities {
   bkashLive: boolean;
   nagadLive: boolean;
   rocketLive: boolean;
+  janataPayLive: boolean;
   sslcommerzLive: boolean;
   smsLive: boolean;
   webhookSecretConfigured: boolean;
+  proxyConfigured: boolean;
+  proxyHostHint: string;
+  inboundIpAllowlistConfigured: boolean;
   anyLiveGateway: boolean;
+  providers: PaymentProviderCapability[];
 }
 
 export function getServerMfsCapabilities(): ServerMfsCapabilities {
@@ -37,16 +50,25 @@ export function getServerMfsCapabilities(): ServerMfsCapabilities {
     process.env.SMS_GATEWAY_API_KEY?.trim() ||
       (process.env.TWILIO_ACCOUNT_SID?.trim() && process.env.TWILIO_AUTH_TOKEN?.trim())
   );
+  const janataPayLive = isJanataPayEnvConfigured();
+  const proxy = getPaymentProxyStatus();
+  const providers = getPaymentProviderRegistry();
+  const inboundIpAllowlistConfigured = providers.some((p) => p.inboundIpAllowlistConfigured);
   const webhookSecretConfigured = Boolean(process.env.PAYMENT_WEBHOOK_SECRET?.trim());
 
   return {
     bkashLive,
     nagadLive,
     rocketLive,
+    janataPayLive,
     sslcommerzLive,
     smsLive,
     webhookSecretConfigured,
-    anyLiveGateway: bkashLive || nagadLive || rocketLive || sslcommerzLive,
+    proxyConfigured: proxy.configured,
+    proxyHostHint: proxy.hostHint,
+    inboundIpAllowlistConfigured,
+    anyLiveGateway: bkashLive || nagadLive || rocketLive || janataPayLive || sslcommerzLive,
+    providers,
   };
 }
 
@@ -135,7 +157,7 @@ export interface GatewayInitResult {
 export async function initiateGatewayCheckout(
   config: MfsGatewayConfig,
   params: {
-    channel: 'bKash' | 'Nagad' | 'Rocket' | 'SSLCommerz' | 'Cash';
+    channel: PaymentChannelId;
     amount: number;
     invoiceId: string;
     invoiceNo: string;
@@ -147,6 +169,10 @@ export async function initiateGatewayCheckout(
   const caps = getServerMfsCapabilities();
   const safeBase = params.callbackBaseUrl.replace(/\/+$/, '');
   const ch = params.channel;
+
+  if (ch === 'JanataPay') {
+    return initiateJanataPayCheckout(config, params);
+  }
 
   if (ch === 'bKash' && caps.bkashLive) {
     const tokenRes = await getBkashToken(config.bkash.mode);

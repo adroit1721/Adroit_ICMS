@@ -26,6 +26,10 @@ export const COLLECTIONS = {
   AUDIT_LOGS: 'audit_logs',
   RATE_LIMITS: 'rate_limits',
   SYNC_META: 'sync_meta',
+  BIOMETRIC_DEVICES: 'biometric_devices',
+  BIOMETRIC_MAPPINGS: 'biometric_mappings',
+  BIOMETRIC_PUNCHES: 'biometric_punches',
+  STAFF_ATTENDANCE_RECORDS: 'staff_attendance_records',
 } as const;
 
 export type CollectionKey = (typeof COLLECTIONS)[keyof typeof COLLECTIONS];
@@ -195,6 +199,19 @@ async function ensureIndexes(db: Db): Promise<void> {
         db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ actorId: 1, timestamp: -1 }),
         db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ action: 1, timestamp: -1 }),
         db.collection(COLLECTIONS.RATE_LIMITS).createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+        db.collection(COLLECTIONS.BIOMETRIC_DEVICES).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.BIOMETRIC_DEVICES).createIndex({ serialNumber: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.BIOMETRIC_MAPPINGS).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.BIOMETRIC_MAPPINGS).createIndex({ deviceId: 1, deviceUserId: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.BIOMETRIC_MAPPINGS).createIndex({ targetType: 1, targetId: 1 }),
+        db.collection(COLLECTIONS.BIOMETRIC_PUNCHES).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.BIOMETRIC_PUNCHES).createIndex({ dedupKey: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.BIOMETRIC_PUNCHES).createIndex({ date: -1, status: 1 }),
+        db.collection(COLLECTIONS.BIOMETRIC_PUNCHES).createIndex({ date: 1, mappedTargetType: 1, mappedTargetId: 1 }),
+        db.collection(COLLECTIONS.BIOMETRIC_PUNCHES).createIndex({ deviceSerial: 1, punchedAt: -1 }),
+        db.collection(COLLECTIONS.STAFF_ATTENDANCE_RECORDS).createIndex({ id: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.STAFF_ATTENDANCE_RECORDS).createIndex({ date: 1, teacherId: 1 }, { unique: true }),
+        db.collection(COLLECTIONS.STAFF_ATTENDANCE_RECORDS).createIndex({ date: -1, staffCategory: 1 }),
       ]);
     })().catch((err) => {
       globalThis.__mongoIndexesPromise = undefined;

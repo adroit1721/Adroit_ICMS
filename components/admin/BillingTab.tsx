@@ -74,9 +74,12 @@ function BillingTabInner() {
     bkashLive: boolean;
     nagadLive: boolean;
     rocketLive: boolean;
+    janataPayLive?: boolean;
     sslcommerzLive?: boolean;
     smsLive: boolean;
     webhookSecretConfigured?: boolean;
+    proxyConfigured?: boolean;
+    inboundIpAllowlistConfigured?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -642,15 +645,18 @@ function BillingTabInner() {
               <span>
                 Server Gateway Readiness:{' '}
                 <strong>bKash</strong> ({mfsCaps?.bkashLive ? 'Live API Ready' : 'Manual TrxID'}) &bull;{' '}
-                <strong>SSLCommerz</strong> ({mfsCaps?.sslcommerzLive ? 'Live API Ready' : 'Not Configured'}) &bull;{' '}
                 <strong>Nagad</strong> ({mfsCaps?.nagadLive ? 'Env Set (Manual TrxID)' : 'Manual TrxID'}) &bull;{' '}
                 <strong>Rocket</strong> ({mfsCaps?.rocketLive ? 'Env Set (Manual TrxID)' : 'Manual TrxID'}) &bull;{' '}
+                <strong>Janata Pay</strong> ({mfsCaps?.janataPayLive ? 'Live API Ready' : 'Adapter Ready'}) &bull;{' '}
+                <strong>SSLCommerz</strong> ({mfsCaps?.sslcommerzLive ? 'Live API Ready' : 'Not Configured'}) &bull;{' '}
                 <strong>Webhook</strong> ({mfsCaps?.webhookSecretConfigured ? 'Signed' : 'Secret Missing'}) &bull;{' '}
+                <strong>Egress Proxy</strong> ({mfsCaps?.proxyConfigured ? 'Configured' : 'Dynamic IP'}) &bull;{' '}
+                <strong>IP Allowlist</strong> ({mfsCaps?.inboundIpAllowlistConfigured ? 'Active' : 'Open (Signature)'}) &bull;{' '}
                 <strong>SMS</strong> ({mfsCaps?.smsLive ? 'Live API Ready' : 'Not Configured'})
               </span>
             </div>
             <span className="text-[11px] text-on-surface-variant">
-              Callback / IPN URL: <code className="font-mono font-semibold text-on-surface">/api/payments/callback</code> &bull; Secrets stay server-side in environment variables.
+              Callback / IPN URL: <code className="font-mono font-semibold text-on-surface">/api/payments/callback</code> &bull; Enable only the methods your institute accepts; secrets stay server-side in environment variables.
             </span>
           </div>
 
@@ -800,12 +806,220 @@ function BillingTabInner() {
             </div>
           </div>
 
+          {/* Extended Bank & Offline Payment Providers */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Janata Pay */}
+            <div className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/25 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm text-emerald-800">Janata Pay</h3>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(gatewayDraft.janataPay?.enabled)}
+                    onChange={(e) =>
+                      setGatewayDraft({
+                        ...gatewayDraft,
+                        janataPay: {
+                          merchantId: gatewayDraft.janataPay?.merchantId || '',
+                          accountNumber: gatewayDraft.janataPay?.accountNumber || '',
+                          mode: gatewayDraft.janataPay?.mode || 'Sandbox',
+                          enabled: e.target.checked,
+                        },
+                      })
+                    }
+                  />
+                  <span>Enabled</span>
+                </label>
+              </div>
+              <input
+                type="text"
+                placeholder="Merchant ID"
+                value={gatewayDraft.janataPay?.merchantId || ''}
+                onChange={(e) =>
+                  setGatewayDraft({
+                    ...gatewayDraft,
+                    janataPay: {
+                      enabled: Boolean(gatewayDraft.janataPay?.enabled),
+                      accountNumber: gatewayDraft.janataPay?.accountNumber || '',
+                      mode: gatewayDraft.janataPay?.mode || 'Sandbox',
+                      merchantId: e.target.value,
+                    },
+                  })
+                }
+                className="w-full px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 font-mono"
+              />
+              <input
+                type="text"
+                placeholder="Bank Account / Ref"
+                value={gatewayDraft.janataPay?.accountNumber || ''}
+                onChange={(e) =>
+                  setGatewayDraft({
+                    ...gatewayDraft,
+                    janataPay: {
+                      enabled: Boolean(gatewayDraft.janataPay?.enabled),
+                      merchantId: gatewayDraft.janataPay?.merchantId || '',
+                      mode: gatewayDraft.janataPay?.mode || 'Sandbox',
+                      accountNumber: e.target.value,
+                    },
+                  })
+                }
+                className="w-full px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 font-mono"
+              />
+            </div>
+
+            {/* SSLCommerz */}
+            <div className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/25 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm text-sky-800">SSLCommerz</h3>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(gatewayDraft.sslcommerz?.enabled)}
+                    onChange={(e) =>
+                      setGatewayDraft({
+                        ...gatewayDraft,
+                        sslcommerz: {
+                          storeLabel: gatewayDraft.sslcommerz?.storeLabel || '',
+                          mode: gatewayDraft.sslcommerz?.mode || 'Sandbox',
+                          enabled: e.target.checked,
+                        },
+                      })
+                    }
+                  />
+                  <span>Enabled</span>
+                </label>
+              </div>
+              <input
+                type="text"
+                placeholder="Public Store Label"
+                value={gatewayDraft.sslcommerz?.storeLabel || ''}
+                onChange={(e) =>
+                  setGatewayDraft({
+                    ...gatewayDraft,
+                    sslcommerz: {
+                      enabled: Boolean(gatewayDraft.sslcommerz?.enabled),
+                      mode: gatewayDraft.sslcommerz?.mode || 'Sandbox',
+                      storeLabel: e.target.value,
+                    },
+                  })
+                }
+                className="w-full px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30"
+              />
+              <span className="block text-[11px] text-on-surface-variant">
+                Credentials managed via server env vars.
+              </span>
+            </div>
+
+            {/* Bank Slip */}
+            <div className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/25 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm text-slate-800">Bank Deposit Slip</h3>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(gatewayDraft.bankSlip?.enabled)}
+                    onChange={(e) =>
+                      setGatewayDraft({
+                        ...gatewayDraft,
+                        bankSlip: {
+                          bankName: gatewayDraft.bankSlip?.bankName || '',
+                          accountName: gatewayDraft.bankSlip?.accountName || '',
+                          accountNumber: gatewayDraft.bankSlip?.accountNumber || '',
+                          branch: gatewayDraft.bankSlip?.branch || '',
+                          routingNumber: gatewayDraft.bankSlip?.routingNumber || '',
+                          enabled: e.target.checked,
+                        },
+                      })
+                    }
+                  />
+                  <span>Enabled</span>
+                </label>
+              </div>
+              <input
+                type="text"
+                placeholder="Bank Name & Branch"
+                value={gatewayDraft.bankSlip?.bankName || ''}
+                onChange={(e) =>
+                  setGatewayDraft({
+                    ...gatewayDraft,
+                    bankSlip: {
+                      enabled: Boolean(gatewayDraft.bankSlip?.enabled),
+                      accountName: gatewayDraft.bankSlip?.accountName || '',
+                      accountNumber: gatewayDraft.bankSlip?.accountNumber || '',
+                      branch: gatewayDraft.bankSlip?.branch || '',
+                      routingNumber: gatewayDraft.bankSlip?.routingNumber || '',
+                      bankName: e.target.value,
+                    },
+                  })
+                }
+                className="w-full px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30"
+              />
+              <input
+                type="text"
+                placeholder="Account Number"
+                value={gatewayDraft.bankSlip?.accountNumber || ''}
+                onChange={(e) =>
+                  setGatewayDraft({
+                    ...gatewayDraft,
+                    bankSlip: {
+                      enabled: Boolean(gatewayDraft.bankSlip?.enabled),
+                      bankName: gatewayDraft.bankSlip?.bankName || '',
+                      accountName: gatewayDraft.bankSlip?.accountName || '',
+                      branch: gatewayDraft.bankSlip?.branch || '',
+                      routingNumber: gatewayDraft.bankSlip?.routingNumber || '',
+                      accountNumber: e.target.value,
+                    },
+                  })
+                }
+                className="w-full px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 font-mono"
+              />
+            </div>
+
+            {/* Cash Counter */}
+            <div className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/25 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm text-amber-800">Cash Counter</h3>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={gatewayDraft.cashCounter?.enabled ?? true}
+                    onChange={(e) =>
+                      setGatewayDraft({
+                        ...gatewayDraft,
+                        cashCounter: {
+                          instructions: gatewayDraft.cashCounter?.instructions || '',
+                          enabled: e.target.checked,
+                        },
+                      })
+                    }
+                  />
+                  <span>Enabled</span>
+                </label>
+              </div>
+              <input
+                type="text"
+                placeholder="Counter note / hours"
+                value={gatewayDraft.cashCounter?.instructions || ''}
+                onChange={(e) =>
+                  setGatewayDraft({
+                    ...gatewayDraft,
+                    cashCounter: {
+                      enabled: gatewayDraft.cashCounter?.enabled ?? true,
+                      instructions: e.target.value,
+                    },
+                  })
+                }
+                className="w-full px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30"
+              />
+            </div>
+          </div>
+
           <div className="flex justify-end">
             <button
               type="submit"
               className="px-6 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary font-bold cursor-pointer"
             >
-              Save MFS Gateway Configuration
+              Save Payment Provider Configuration
             </button>
           </div>
         </form>

@@ -30,6 +30,45 @@ export function sanitizeMfsConfigForScope(
       billerId: '',
       mode: config.rocket?.mode || 'Sandbox',
     },
+    ...(config.janataPay
+      ? {
+          janataPay: {
+            enabled: Boolean(config.janataPay.enabled),
+            merchantId: '',
+            accountNumber: config.janataPay.accountNumber || '',
+            mode: config.janataPay.mode || 'Sandbox',
+          },
+        }
+      : {}),
+    ...(config.sslcommerz
+      ? {
+          sslcommerz: {
+            enabled: Boolean(config.sslcommerz.enabled),
+            storeLabel: config.sslcommerz.storeLabel || '',
+            mode: config.sslcommerz.mode || 'Sandbox',
+          },
+        }
+      : {}),
+    ...(config.bankSlip
+      ? {
+          bankSlip: {
+            enabled: Boolean(config.bankSlip.enabled),
+            bankName: config.bankSlip.bankName || '',
+            accountName: config.bankSlip.accountName || '',
+            accountNumber: config.bankSlip.accountNumber || '',
+            branch: config.bankSlip.branch || '',
+            routingNumber: config.bankSlip.routingNumber || '',
+          },
+        }
+      : {}),
+    ...(config.cashCounter
+      ? {
+          cashCounter: {
+            enabled: Boolean(config.cashCounter.enabled),
+            instructions: config.cashCounter.instructions || '',
+          },
+        }
+      : {}),
   };
 }
 

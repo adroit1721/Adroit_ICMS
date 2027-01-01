@@ -6,6 +6,7 @@ import { AdminUserAccount, InstituteRules } from '@/lib/types';
 import { formatStudentSystemId } from '@/lib/student-schema';
 import StudentSchemaManagerModal from './StudentSchemaManagerModal';
 import HeadOfInstituteSettingsCard from './HeadOfInstituteSettingsCard';
+import BiometricSettingsCard from './BiometricSettingsCard';
 
 interface HealthDiagnostics {
   mongoConfigured: boolean;
@@ -585,6 +586,11 @@ export default function SystemTab() {
       {/* Head of Institute Role & Private App (Super Admin Only) */}
       {authSession?.role === 'Admin' && (
         <HeadOfInstituteSettingsCard onTeachersChanged={() => void refreshFromServer()} />
+      )}
+
+      {/* Optional Biometric Attendance Module (Disabled by Default) */}
+      {(authSession?.role === 'Admin' || authSession?.role === 'Institute Manager') && (
+        <BiometricSettingsCard />
       )}
 
       {/* RBAC Administrative Users Table */}
