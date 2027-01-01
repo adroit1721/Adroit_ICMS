@@ -24,6 +24,7 @@ import { evaluateSubjectResult } from '@/lib/grading-engine';
 import {
   deduplicateClassesByName,
   findAcademicClassForContext,
+  formatCleanMark,
   formatDateDDMMYYYY,
   formatInstituteSessionBanner,
   formatSubjectGroupsLabel,
@@ -33,7 +34,9 @@ import {
   getEffectiveSectionsForClassGroup,
   isSubjectComponentEnabled,
   resolveSubjectCTConfig,
+  roundTo2Decimals,
   sortSubjectsByOrder,
+  subjectAppliesToGroup,
   subjectAppliesToStudent,
 } from '@/lib/academic-helpers';
 import { normalizeTeacherCategory } from '@/lib/teacher-helpers';
@@ -578,9 +581,80 @@ export default function TeacherDashboardPage() {
       subjectId: a.subjectId,
       subjectName: subjects.find((s) => s.id === a.subjectId)?.name || 'Subject',
       deadline: a.deadline,
+      isCtOnly: false,
     }));
-  const rawEffectiveAssigned = examAssignedCourses;
+
+  const ctOnlyCourses = currentExam
+    ? academicClasses.flatMap((cls) => {
+        if (currentExam.targetClasses?.length && !currentExam.targetClasses.includes(cls.name)) {
+          return [];
+        }
+        const myMappings = (cls.classTeacherMappings || []).filter(
+          (m) => m.teacherId === currentTeacher.id
+        );
+        if (myMappings.length === 0) return [];
+        const classKey = (cls.name || '').trim().toLowerCase();
+        const classSubjects = subjects.filter(
+          (sub) =>
+            (sub.classLevel || '').trim().toLowerCase() === classKey &&
+            isCourseAllowedInExam(cls.name, sub.id) &&
+            resolveSubjectCTConfig(sub, currentExam).enabled
+        );
+        const rows: Array<{
+          id: string;
+          className: string;
+          sectionName: string;
+          group: 'All' | AcademicGroup;
+          subjectId: string;
+          subjectName: string;
+          deadline: string | undefined;
+          isCtOnly: boolean;
+        }> = [];
+        for (const m of myMappings) {
+          const sec = m.sectionName || 'Common';
+          const grp: 'All' | AcademicGroup =
+            !m.group || m.group === 'General' || m.group === 'All'
+              ? 'All'
+              : (m.group as AcademicGroup);
+          for (const sub of classSubjects) {
+            const alreadyFullExaminer = examAssignedCourses.some(
+              (a) =>
+                a.subjectId === sub.id &&
+                a.className === cls.name &&
+                (a.sectionName === 'Common' || a.sectionName === sec) &&
+                (a.group === 'All' || grp === 'All' || a.group === grp)
+            );
+            if (alreadyFullExaminer) continue;
+            if (grp !== 'All' && !subjectAppliesToGroup(sub, grp)) continue;
+            const dup = rows.some(
+              (r) =>
+                r.subjectId === sub.id &&
+                r.className === cls.name &&
+                r.sectionName === sec &&
+                r.group === grp
+            );
+            if (dup) continue;
+            rows.push({
+              id: `ct-${cls.id}-${sec}-${grp}-${sub.id}`,
+              className: cls.name,
+              sectionName: sec,
+              group: grp,
+              subjectId: sub.id,
+              subjectName: sub.name,
+              deadline: undefined,
+              isCtOnly: true,
+            });
+          }
+        }
+        return rows;
+      })
+    : [];
+
+  const rawEffectiveAssigned = [...examAssignedCourses, ...ctOnlyCourses];
   const effectiveAssignedClasses = [...rawEffectiveAssigned].sort((a, b) => {
+    if (Boolean(a.isCtOnly) !== Boolean(b.isCtOnly)) {
+      return a.isCtOnly ? 1 : -1;
+    }
     const subA = subjects.find((s) => s.id === a.subjectId);
     const subB = subjects.find((s) => s.id === b.subjectId);
     const ordA = typeof subA?.order === 'number' ? subA.order : 9999;
@@ -591,6 +665,7 @@ export default function TeacherDashboardPage() {
 
   const hasAssignedCourses = effectiveAssignedClasses.length > 0;
   const assignedClassInfo = effectiveAssignedClasses[selectedClassIdx] || effectiveAssignedClasses[0];
+  const isCtOnlyCourse = Boolean(assignedClassInfo?.isCtOnly);
 
   const currentSubject = subjects.find((s) => s.id === assignedClassInfo?.subjectId);
   const assignedClassObj = findAcademicClassForContext(
@@ -640,6 +715,7 @@ export default function TeacherDashboardPage() {
         )
       : [];
   const isAssignedToOtherExaminer =
+    !isCtOnlyCourse &&
     matchingPaperExaminers.length > 0 &&
     !matchingPaperExaminers.some((a) => a.teacherId === currentTeacher.id);
 
@@ -710,7 +786,12 @@ export default function TeacherDashboardPage() {
         )
       : false;
 
-  const isEditingDisabled = isRosterLocked || isAssignedToOtherExaminer;
+  const isExamLocked = Boolean(
+    currentExam && (currentExam.status === 'Locked' || currentExam.status === 'Published')
+  );
+
+  const isEditingDisabled = isExamLocked || isRosterLocked || isAssignedToOtherExaminer;
+  const isNonCtEditingDisabled = isEditingDisabled || isCtOnlyCourse;
 
   const makeMarkKey = (studentId: string) =>
     `${currentExam?.id || 'noexam'}:${currentSubject?.id || 'nosub'}:${studentId}`;
@@ -735,6 +816,13 @@ export default function TeacherDashboardPage() {
   const activeCustomHeads = currentSubject
     ? getActiveSubjectCustomComponents(currentSubject)
     : [];
+  const markEntryHasConversion = Boolean(
+    currentSubject &&
+      ((cqActive && getEffectiveConversionPercent(currentSubject.components.cq.conversionPercent) < 100) ||
+        (mcqActive && getEffectiveConversionPercent(currentSubject.components.mcq.conversionPercent) < 100) ||
+        (pracActive && getEffectiveConversionPercent(currentSubject.components.practical.conversionPercent) < 100) ||
+        (ctConfig?.mode === 'legacy-exam' && ctConfig.writtenRatioPercent < 100))
+  );
 
   const getStudentMarkState = (studentId: string) => {
     const key = makeMarkKey(studentId);
@@ -822,6 +910,7 @@ export default function TeacherDashboardPage() {
     rawVal: string
   ) => {
     if (!currentSubject || isEditingDisabled) return;
+    if (isCtOnlyCourse && field !== 'ct') return;
     const maxMap = {
       cq: currentSubject.components.cq.fullMarks,
       mcq: currentSubject.components.mcq.fullMarks,
@@ -831,8 +920,10 @@ export default function TeacherDashboardPage() {
     const { draft } = getStudentMarkState(studentId);
     let nextFieldVal: number | '' = '';
     if (rawVal.trim() !== '') {
-      const parsed = parseInt(rawVal, 10);
-      nextFieldVal = Number.isNaN(parsed) ? '' : Math.min(maxMap[field], Math.max(0, parsed));
+      const parsed = field === 'ct' ? parseFloat(rawVal) : parseInt(rawVal, 10);
+      nextFieldVal = Number.isNaN(parsed)
+        ? ''
+        : Math.min(maxMap[field], Math.max(0, field === 'ct' ? roundTo2Decimals(parsed) : parsed));
     }
     const key = makeMarkKey(studentId);
     setLocalMarks((prev) => ({
@@ -850,12 +941,14 @@ export default function TeacherDashboardPage() {
     maxMarks: number,
     rawVal: string
   ) => {
-    if (!currentSubject || isEditingDisabled) return;
+    if (!currentSubject || isNonCtEditingDisabled) return;
     const { draft } = getStudentMarkState(studentId);
     let nextFieldVal: number | '' = '';
     if (rawVal.trim() !== '') {
-      const parsed = parseInt(rawVal, 10);
-      nextFieldVal = Number.isNaN(parsed) ? '' : Math.min(maxMarks, Math.max(0, parsed));
+      const parsed = parseFloat(rawVal);
+      nextFieldVal = Number.isNaN(parsed)
+        ? ''
+        : Math.min(maxMarks, Math.max(0, roundTo2Decimals(parsed)));
     }
     const key = makeMarkKey(studentId);
     setLocalMarks((prev) => ({
@@ -871,7 +964,7 @@ export default function TeacherDashboardPage() {
   };
 
   const handleToggleAbsent = (studentId: string, isAbsent: boolean) => {
-    if (!currentSubject || isEditingDisabled) return;
+    if (!currentSubject || isNonCtEditingDisabled) return;
     const { draft } = getStudentMarkState(studentId);
     const key = makeMarkKey(studentId);
     setLocalMarks((prev) => ({
@@ -884,7 +977,7 @@ export default function TeacherDashboardPage() {
   };
 
   const handleMarkPendingAbsent = () => {
-    if (!currentSubject || isEditingDisabled) return;
+    if (!currentSubject || isNonCtEditingDisabled) return;
     let marked = 0;
     const updates: typeof localMarks = {};
     for (const stu of eligibleStudents) {
@@ -935,12 +1028,28 @@ export default function TeacherDashboardPage() {
         examId: currentExam.id,
         studentId: stu.id,
         subjectId: currentSubject.id,
-        isAbsent: st.evalNums.isAbsent,
+        isAbsent: isCtOnlyCourse ? Boolean(st.existing?.isAbsent) : st.evalNums.isAbsent,
         ctMarks: st.evalNums.isAbsent || !ctActive ? 0 : st.evalNums.ct,
-        cqMarks: st.evalNums.isAbsent || !cqActive ? 0 : st.evalNums.cq,
-        mcqMarks: st.evalNums.isAbsent || !mcqActive ? 0 : st.evalNums.mcq,
-        practicalMarks: st.evalNums.isAbsent || !pracActive ? 0 : st.evalNums.practical,
-        customMarks: st.evalNums.isAbsent ? {} : st.evalNums.customMarks,
+        cqMarks: isCtOnlyCourse
+          ? st.existing?.cqMarks ?? 0
+          : st.evalNums.isAbsent || !cqActive
+          ? 0
+          : st.evalNums.cq,
+        mcqMarks: isCtOnlyCourse
+          ? st.existing?.mcqMarks ?? 0
+          : st.evalNums.isAbsent || !mcqActive
+          ? 0
+          : st.evalNums.mcq,
+        practicalMarks: isCtOnlyCourse
+          ? st.existing?.practicalMarks ?? 0
+          : st.evalNums.isAbsent || !pracActive
+          ? 0
+          : st.evalNums.practical,
+        customMarks: isCtOnlyCourse
+          ? st.existing?.customMarks || {}
+          : st.evalNums.isAbsent
+          ? {}
+          : st.evalNums.customMarks,
         totalMarks: evalRes.total,
         gradePoint: evalRes.gradePoint,
         letterGrade: evalRes.letterGrade,
@@ -955,15 +1064,19 @@ export default function TeacherDashboardPage() {
       return;
     }
 
-    saveMarkEntries(entries);
-    setFeedback(`Saved ${entries.length} score record(s)! Admin & tabulation views updated.`);
+    saveMarkEntries(entries, isCtOnlyCourse ? { ctOnly: true } : undefined);
+    setFeedback(
+      isCtOnlyCourse
+        ? `Saved CT marks for ${entries.length} student(s). Other subject marks preserved.`
+        : `Saved ${entries.length} score record(s)! Admin & tabulation views updated.`
+    );
     setTimeout(() => setFeedback(null), 3000);
   };
 
   const handleTeacherExcelFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !currentExam || !currentSubject || isEditingDisabled) return;
+    if (!file || !currentExam || !currentSubject || isNonCtEditingDisabled) return;
     try {
       const { parseAndValidateSubjectMarksExcel } = await import('@/lib/excel-marks');
       const parsed = await parseAndValidateSubjectMarksExcel({
@@ -983,7 +1096,7 @@ export default function TeacherDashboardPage() {
   };
 
   const handleConfirmTeacherExcelImport = (readyRows: ExcelMarkPreviewRow[]) => {
-    if (!currentExam || !currentSubject || isEditingDisabled) return;
+    if (!currentExam || !currentSubject || isNonCtEditingDisabled) return;
     const entries: Partial<MarkEntry>[] = [];
     const localDraftUpdates: typeof localMarks = {};
 
@@ -1037,7 +1150,7 @@ export default function TeacherDashboardPage() {
   };
 
   const handleLockMarks = () => {
-    if (!currentExam || !currentSubject || isEditingDisabled) return;
+    if (!currentExam || !currentSubject || isNonCtEditingDisabled) return;
     const hasEntered = eligibleStudents.some((s) => !getStudentMarkState(s.id).isPending);
     if (hasEntered) {
       handleSaveMarks();
@@ -1359,6 +1472,7 @@ export default function TeacherDashboardPage() {
                         {ac.className} ({ac.sectionName === 'Common' ? 'All Sec' : `Sec ${ac.sectionName}`}
                         {ac.group && ac.group !== 'All' ? ` · ${ac.group}` : ''}) —{' '}
                         {ac.subjectName}
+                        {ac.isCtOnly ? ' · CT Only' : ''}
                         {ac.deadline ? ` · Due ${ac.deadline}` : ''}
                       </option>
                     ))}
@@ -1469,6 +1583,16 @@ export default function TeacherDashboardPage() {
                           <h2 className="font-title-lg text-base sm:text-lg font-bold text-on-surface">
                             {currentSubject.name} (Code: {currentSubject.code})
                           </h2>
+                          {isCtOnlyCourse && (
+                            <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold">
+                              Class Teacher · CT Only
+                            </span>
+                          )}
+                          {isExamLocked && (
+                            <span className="px-2.5 py-0.5 rounded-full bg-red-100 text-red-900 text-[11px] font-bold">
+                              Exam {currentExam.status}
+                            </span>
+                          )}
                           {isRosterLocked && (
                             <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold">
                               Roster Locked
@@ -1569,14 +1693,14 @@ export default function TeacherDashboardPage() {
                         </button>
                         <button
                           type="button"
-                          disabled={isEditingDisabled}
+                          disabled={isNonCtEditingDisabled}
                           onClick={() => excelInputRef.current?.click()}
                           className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-900 border border-indigo-200 font-bold text-xs cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5"
                         >
                           <UploadCloud className="w-3.5 h-3.5" />
                           <span>Upload Excel</span>
                         </button>
-                        {pendingCount > 0 && !isEditingDisabled && (
+                        {pendingCount > 0 && !isNonCtEditingDisabled && (
                           <button
                             type="button"
                             onClick={handleMarkPendingAbsent}
@@ -1592,11 +1716,11 @@ export default function TeacherDashboardPage() {
                           className="flex-1 md:flex-none px-4 py-2.5 rounded-xl bg-secondary disabled:opacity-50 text-on-secondary font-bold text-xs shadow-sm hover:bg-secondary/90 transition-all cursor-pointer disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5"
                         >
                           <span className="material-symbols-outlined text-[16px]">save</span>
-                          <span>Save Scores</span>
+                          <span>{isCtOnlyCourse ? 'Save CT Marks' : 'Save Scores'}</span>
                         </button>
                         <button
                           type="button"
-                          disabled={isEditingDisabled}
+                          disabled={isNonCtEditingDisabled}
                           onClick={handleLockMarks}
                           className="px-3.5 py-2.5 rounded-xl bg-surface-container disabled:opacity-50 text-on-surface font-bold text-xs hover:bg-surface-container-high transition-all cursor-pointer disabled:cursor-not-allowed inline-flex items-center gap-1.5"
                         >
@@ -1605,6 +1729,12 @@ export default function TeacherDashboardPage() {
                         </button>
                       </div>
                     </div>
+
+                    {isCtOnlyCourse && (
+                      <div className="px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+                        Class Teacher · CT Only Mode: CQ, MCQ, Practical, and other marks are preserved from the subject examiner. You may enter or update Class Test (CT) marks only.
+                      </div>
+                    )}
 
                     {rosterStates.length === 0 ? (
                       <div className="rounded-3xl bg-white p-8 text-center text-xs text-on-surface-variant border border-outline-variant/20">
@@ -1658,10 +1788,10 @@ export default function TeacherDashboardPage() {
                                   <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-red-200 text-red-700 font-bold text-xs shrink-0 cursor-pointer">
                                     <input
                                       type="checkbox"
-                                      disabled={isEditingDisabled}
+                                      disabled={isNonCtEditingDisabled}
                                       checked={Boolean(draft.isAbsent)}
                                       onChange={(e) => handleToggleAbsent(stu.id, e.target.checked)}
-                                      className="w-4 h-4 rounded text-red-600"
+                                      className="w-4 h-4 rounded text-red-600 disabled:opacity-50"
                                     />
                                     <span>AB</span>
                                   </label>
@@ -1669,31 +1799,6 @@ export default function TeacherDashboardPage() {
 
                                 {!draft.isAbsent ? (
                                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                                    {ctActive && ctConfig && (
-                                      <div>
-                                        <label className="block text-[10px] font-bold uppercase text-amber-900 mb-1">
-                                          CT ({ctConfig.fullMarks}
-                                          {ctConfig.mode === 'subject' &&
-                                          ctConfig.conversionPercent < 100
-                                            ? ` · ${ctConfig.conversionPercent}%`
-                                            : ''}
-                                          )
-                                        </label>
-                                        <input
-                                          type="number"
-                                          inputMode="numeric"
-                                          min="0"
-                                          max={ctConfig.fullMarks}
-                                          disabled={isEditingDisabled}
-                                          placeholder="—"
-                                          value={draft.ct === undefined ? '' : draft.ct}
-                                          onChange={(e) =>
-                                            handleScoreChange(stu.id, 'ct', e.target.value)
-                                          }
-                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-amber-300 bg-amber-50/40"
-                                        />
-                                      </div>
-                                    )}
                                     {cqActive && (
                                       <div>
                                         <label className="block text-[10px] font-bold uppercase text-on-surface-variant mb-1">
@@ -1704,13 +1809,13 @@ export default function TeacherDashboardPage() {
                                           inputMode="numeric"
                                           min="0"
                                           max={currentSubject.components.cq.fullMarks}
-                                          disabled={isEditingDisabled}
+                                          disabled={isNonCtEditingDisabled}
                                           placeholder="—"
                                           value={draft.cq}
                                           onChange={(e) =>
                                             handleScoreChange(stu.id, 'cq', e.target.value)
                                           }
-                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-outline-variant/40 bg-white"
+                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-outline-variant/40 bg-white disabled:bg-surface-container-low disabled:text-on-surface-variant"
                                         />
                                       </div>
                                     )}
@@ -1724,13 +1829,13 @@ export default function TeacherDashboardPage() {
                                           inputMode="numeric"
                                           min="0"
                                           max={currentSubject.components.mcq.fullMarks}
-                                          disabled={isEditingDisabled}
+                                          disabled={isNonCtEditingDisabled}
                                           placeholder="—"
                                           value={draft.mcq}
                                           onChange={(e) =>
                                             handleScoreChange(stu.id, 'mcq', e.target.value)
                                           }
-                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-outline-variant/40 bg-white"
+                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-outline-variant/40 bg-white disabled:bg-surface-container-low disabled:text-on-surface-variant"
                                         />
                                       </div>
                                     )}
@@ -1744,13 +1849,51 @@ export default function TeacherDashboardPage() {
                                           inputMode="numeric"
                                           min="0"
                                           max={currentSubject.components.practical.fullMarks}
-                                          disabled={isEditingDisabled}
+                                          disabled={isNonCtEditingDisabled}
                                           placeholder="—"
                                           value={draft.practical}
                                           onChange={(e) =>
                                             handleScoreChange(stu.id, 'practical', e.target.value)
                                           }
-                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-outline-variant/40 bg-white"
+                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-outline-variant/40 bg-white disabled:bg-surface-container-low disabled:text-on-surface-variant"
+                                        />
+                                      </div>
+                                    )}
+                                    {markEntryHasConversion && (
+                                      <div className="rounded-xl border border-sky-200 bg-sky-50/60 px-2.5 py-2 flex flex-col justify-center text-center">
+                                        <span className="text-[9px] font-bold uppercase text-sky-900">
+                                          Conv. Sub
+                                        </span>
+                                        <span className="font-mono font-bold text-sm text-sky-950">
+                                          {isPending
+                                            ? '—'
+                                            : formatCleanMark(evalRes.writtenConvertedSubtotal)}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {ctActive && ctConfig && (
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase text-amber-900 mb-1">
+                                          CT ({ctConfig.fullMarks}
+                                          {ctConfig.mode === 'subject' &&
+                                          ctConfig.conversionPercent < 100
+                                            ? ` · ${ctConfig.conversionPercent}%`
+                                            : ''}
+                                          )
+                                        </label>
+                                        <input
+                                          type="number"
+                                          inputMode="decimal"
+                                          step="any"
+                                          min="0"
+                                          max={ctConfig.fullMarks}
+                                          disabled={isEditingDisabled}
+                                          placeholder="—"
+                                          value={draft.ct === undefined ? '' : draft.ct}
+                                          onChange={(e) =>
+                                            handleScoreChange(stu.id, 'ct', e.target.value)
+                                          }
+                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-amber-300 bg-amber-50/40"
                                         />
                                       </div>
                                     )}
@@ -1761,10 +1904,11 @@ export default function TeacherDashboardPage() {
                                         </label>
                                         <input
                                           type="number"
-                                          inputMode="numeric"
+                                          inputMode="decimal"
+                                          step="any"
                                           min="0"
                                           max={c.fullMarks}
-                                          disabled={isEditingDisabled}
+                                          disabled={isNonCtEditingDisabled}
                                           placeholder="—"
                                           value={draft.customMarks?.[c.id] ?? ''}
                                           onChange={(e) =>
@@ -1775,7 +1919,7 @@ export default function TeacherDashboardPage() {
                                               e.target.value
                                             )
                                           }
-                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-indigo-300 bg-white"
+                                          className="w-full py-2.5 text-center font-bold font-mono text-sm rounded-xl border border-indigo-300 bg-white disabled:bg-surface-container-low disabled:text-on-surface-variant"
                                         />
                                       </div>
                                     ))}
@@ -1789,7 +1933,11 @@ export default function TeacherDashboardPage() {
                                 <div className="flex items-center justify-between pt-2 border-t border-outline-variant/15 text-xs">
                                   <span className="font-mono font-bold text-on-surface">
                                     Total:{' '}
-                                    {draft.isAbsent ? 'AB' : isPending ? '—' : evalRes.total}
+                                    {draft.isAbsent
+                                      ? 'AB'
+                                      : isPending
+                                      ? '—'
+                                      : formatCleanMark(evalRes.total)}
                                   </span>
                                   <div className="flex items-center gap-2">
                                     <span className="font-bold">
@@ -1830,16 +1978,6 @@ export default function TeacherDashboardPage() {
                                   <th className="py-3 px-3 rounded-l-xl font-semibold">Roll</th>
                                   <th className="py-3 px-3 font-semibold">Candidate Name</th>
                                   <th className="py-3 px-3 font-semibold text-center">Absent?</th>
-                                  {ctActive && ctConfig && (
-                                    <th className="py-3 px-3 font-semibold text-center bg-amber-500/10 text-amber-900">
-                                      CT (Max {ctConfig.fullMarks}
-                                      {ctConfig.mode === 'subject' &&
-                                      ctConfig.conversionPercent < 100
-                                        ? ` · ${ctConfig.conversionPercent}%`
-                                        : ''}
-                                      )
-                                    </th>
-                                  )}
                                   {cqActive && (
                                     <th className="py-3 px-3 font-semibold text-center">
                                       CQ (Max {currentSubject.components.cq.fullMarks})
@@ -1853,6 +1991,21 @@ export default function TeacherDashboardPage() {
                                   {pracActive && (
                                     <th className="py-3 px-3 font-semibold text-center">
                                       Practical (Max {currentSubject.components.practical.fullMarks})
+                                    </th>
+                                  )}
+                                  {markEntryHasConversion && (
+                                    <th className="py-3 px-3 font-semibold text-center bg-sky-500/10 text-sky-900">
+                                      Conv. Sub
+                                    </th>
+                                  )}
+                                  {ctActive && ctConfig && (
+                                    <th className="py-3 px-3 font-semibold text-center bg-amber-500/10 text-amber-900">
+                                      CT (Max {ctConfig.fullMarks}
+                                      {ctConfig.mode === 'subject' &&
+                                      ctConfig.conversionPercent < 100
+                                        ? ` · ${ctConfig.conversionPercent}%`
+                                        : ''}
+                                      )
                                     </th>
                                   )}
                                   {activeCustomHeads.map((c) => {
@@ -1915,41 +2068,16 @@ export default function TeacherDashboardPage() {
                                         <label className="inline-flex items-center gap-1 cursor-pointer font-bold text-[11px] text-red-700">
                                           <input
                                             type="checkbox"
-                                            disabled={isEditingDisabled}
+                                            disabled={isNonCtEditingDisabled}
                                             checked={Boolean(draft.isAbsent)}
                                             onChange={(e) =>
                                               handleToggleAbsent(stu.id, e.target.checked)
                                             }
-                                            className="w-4 h-4 rounded text-red-600 focus:ring-red-500 cursor-pointer"
+                                            className="w-4 h-4 rounded text-red-600 focus:ring-red-500 cursor-pointer disabled:opacity-50"
                                           />
                                           <span>AB</span>
                                         </label>
                                       </td>
-
-                                      {ctActive && ctConfig && (
-                                        <td className="py-2 px-3 text-center bg-amber-500/5">
-                                          {draft.isAbsent ? (
-                                            <span className="font-bold font-mono text-red-600 text-xs">
-                                              AB
-                                            </span>
-                                          ) : (
-                                            <input
-                                              type="number"
-                                              data-mark-cell={`teacher-ct-${rowIdx}`}
-                                              min="0"
-                                              max={ctConfig.fullMarks}
-                                              disabled={isEditingDisabled}
-                                              placeholder="—"
-                                              value={draft.ct === undefined ? '' : draft.ct}
-                                              onChange={(e) =>
-                                                handleScoreChange(stu.id, 'ct', e.target.value)
-                                              }
-                                              onKeyDown={(e) => handleMarkKeyDown(e, rowIdx, 'ct')}
-                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-amber-300 bg-amber-50/50 text-xs placeholder:text-slate-400"
-                                            />
-                                          )}
-                                        </td>
-                                      )}
 
                                       {cqActive && (
                                         <td className="py-2 px-3 text-center">
@@ -1963,14 +2091,14 @@ export default function TeacherDashboardPage() {
                                               data-mark-cell={`teacher-cq-${rowIdx}`}
                                               min="0"
                                               max={currentSubject.components.cq.fullMarks}
-                                              disabled={isEditingDisabled}
+                                              disabled={isNonCtEditingDisabled}
                                               placeholder="—"
                                               value={draft.cq}
                                               onChange={(e) =>
                                                 handleScoreChange(stu.id, 'cq', e.target.value)
                                               }
                                               onKeyDown={(e) => handleMarkKeyDown(e, rowIdx, 'cq')}
-                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-outline-variant/30 bg-white disabled:bg-surface-container-low text-xs placeholder:text-slate-400"
+                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-outline-variant/30 bg-white disabled:bg-surface-container-low disabled:text-on-surface-variant text-xs placeholder:text-slate-400"
                                             />
                                           )}
                                         </td>
@@ -1988,14 +2116,14 @@ export default function TeacherDashboardPage() {
                                               data-mark-cell={`teacher-mcq-${rowIdx}`}
                                               min="0"
                                               max={currentSubject.components.mcq.fullMarks}
-                                              disabled={isEditingDisabled}
+                                              disabled={isNonCtEditingDisabled}
                                               placeholder="—"
                                               value={draft.mcq}
                                               onChange={(e) =>
                                                 handleScoreChange(stu.id, 'mcq', e.target.value)
                                               }
                                               onKeyDown={(e) => handleMarkKeyDown(e, rowIdx, 'mcq')}
-                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-outline-variant/30 bg-white disabled:bg-surface-container-low text-xs placeholder:text-slate-400"
+                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-outline-variant/30 bg-white disabled:bg-surface-container-low disabled:text-on-surface-variant text-xs placeholder:text-slate-400"
                                             />
                                           )}
                                         </td>
@@ -2013,7 +2141,7 @@ export default function TeacherDashboardPage() {
                                               data-mark-cell={`teacher-practical-${rowIdx}`}
                                               min="0"
                                               max={currentSubject.components.practical.fullMarks}
-                                              disabled={isEditingDisabled}
+                                              disabled={isNonCtEditingDisabled}
                                               placeholder="—"
                                               value={draft.practical}
                                               onChange={(e) =>
@@ -2022,7 +2150,45 @@ export default function TeacherDashboardPage() {
                                               onKeyDown={(e) =>
                                                 handleMarkKeyDown(e, rowIdx, 'practical')
                                               }
-                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-outline-variant/30 bg-white disabled:bg-surface-container-low text-xs placeholder:text-slate-400"
+                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-outline-variant/30 bg-white disabled:bg-surface-container-low disabled:text-on-surface-variant text-xs placeholder:text-slate-400"
+                                            />
+                                          )}
+                                        </td>
+                                      )}
+
+                                      {markEntryHasConversion && (
+                                        <td className="py-2 px-3 text-center font-mono font-bold text-xs tabular-nums bg-sky-500/5 text-sky-900">
+                                          {draft.isAbsent ? (
+                                            <span className="text-red-600">AB</span>
+                                          ) : isPending ? (
+                                            '—'
+                                          ) : (
+                                            formatCleanMark(evalRes.writtenConvertedSubtotal)
+                                          )}
+                                        </td>
+                                      )}
+
+                                      {ctActive && ctConfig && (
+                                        <td className="py-2 px-3 text-center bg-amber-500/5">
+                                          {draft.isAbsent ? (
+                                            <span className="font-bold font-mono text-red-600 text-xs">
+                                              AB
+                                            </span>
+                                          ) : (
+                                            <input
+                                              type="number"
+                                              step="any"
+                                              data-mark-cell={`teacher-ct-${rowIdx}`}
+                                              min="0"
+                                              max={ctConfig.fullMarks}
+                                              disabled={isEditingDisabled}
+                                              placeholder="—"
+                                              value={draft.ct === undefined ? '' : draft.ct}
+                                              onChange={(e) =>
+                                                handleScoreChange(stu.id, 'ct', e.target.value)
+                                              }
+                                              onKeyDown={(e) => handleMarkKeyDown(e, rowIdx, 'ct')}
+                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-amber-300 bg-amber-50/50 text-xs placeholder:text-slate-400"
                                             />
                                           )}
                                         </td>
@@ -2037,10 +2203,11 @@ export default function TeacherDashboardPage() {
                                           ) : (
                                             <input
                                               type="number"
+                                              step="any"
                                               data-mark-cell={`teacher-custom-${c.id}-${rowIdx}`}
                                               min="0"
                                               max={c.fullMarks}
-                                              disabled={isEditingDisabled}
+                                              disabled={isNonCtEditingDisabled}
                                               placeholder="—"
                                               value={draft.customMarks?.[c.id] ?? ''}
                                               onChange={(e) =>
@@ -2054,7 +2221,7 @@ export default function TeacherDashboardPage() {
                                               onKeyDown={(e) =>
                                                 handleMarkKeyDown(e, rowIdx, `custom-${c.id}`)
                                               }
-                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-indigo-300 bg-white disabled:bg-surface-container-low text-xs placeholder:text-slate-400"
+                                              className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-indigo-300 bg-white disabled:bg-surface-container-low disabled:text-on-surface-variant text-xs placeholder:text-slate-400"
                                             />
                                           )}
                                         </td>
@@ -2066,7 +2233,7 @@ export default function TeacherDashboardPage() {
                                         ) : isPending ? (
                                           <span className="text-on-surface-variant">—</span>
                                         ) : (
-                                          evalRes.total
+                                          formatCleanMark(evalRes.total)
                                         )}
                                       </td>
                                       <td className="py-3 px-3 text-center font-bold">

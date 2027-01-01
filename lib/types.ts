@@ -894,6 +894,7 @@ export interface MarksheetLabelsConfig {
   cqColLabel?: string;
   mcqColLabel?: string;
   pracColLabel?: string;
+  convertedSubtotalColLabel?: string;
   totalColLabel?: string;
   gpColLabel?: string;
   gradeColLabel?: string;
@@ -967,6 +968,7 @@ export interface BdBoardColumnWidths {
   cq?: number;
   mcq?: number;
   prac?: number;
+  convertedSubtotal?: number;
   total?: number;
   highest?: number;
   grade?: number;
@@ -1011,6 +1013,7 @@ export type MarksheetTableColumnKey =
   | 'cq'
   | 'mcq'
   | 'prac'
+  | 'convertedSubtotal'
   | 'components'
   | 'total'
   | 'highest'
@@ -1156,6 +1159,7 @@ export interface Exam {
   targetClasses?: string[]; // Classes eligible for this examination
   gradingMode?: 'gpa' | 'marks-only';
   classGradingModes?: Record<string, 'gpa' | 'marks-only'>;
+  classShowConvertedSubtotal?: Record<string, boolean>; // Per-class manual toggle for marksheet print
   enableCT?: boolean; // When false/omitted: CT column is completely hidden
   ctMaxMarks?: number; // e.g. 20
   writtenRatioPercent?: number; // e.g. 80
@@ -1228,6 +1232,9 @@ export interface ResultSubjectBreakdown {
   practicalPass: number;
   practicalFull?: number;
   practicalEnabled?: boolean;
+  writtenConvertedSubtotal?: number;
+  writtenConversionActive?: boolean;
+  writtenConversionLabel?: string;
   customComponents?: ResultCustomComponentBreakdown[];
   total: number;
   fullMarks: number;
@@ -1251,6 +1258,9 @@ export interface ResultSubjectBreakdown {
     practical: number;
     practicalEnabled?: boolean;
     practicalFull?: number;
+    writtenConvertedSubtotal?: number;
+    writtenConversionActive?: boolean;
+    writtenConversionLabel?: string;
     customComponents?: ResultCustomComponentBreakdown[];
     total: number;
     fullMarks: number;

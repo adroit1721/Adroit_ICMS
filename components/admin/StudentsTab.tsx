@@ -1992,6 +1992,7 @@ function StudentsTabInner() {
                       <th className="py-3 px-3 font-semibold">Section</th>
                       <th className="py-3 px-3 font-semibold">Group</th>
                       <th className="py-3 px-3 font-semibold">Gender</th>
+                      <th className="py-3 px-3 font-semibold">Religion</th>
                       <th className="py-3 px-3 font-semibold">Father Name</th>
                       <th className="py-3 px-3 font-semibold">Mobile Number</th>
                       <th className="py-3 px-3 font-semibold text-right no-print">Actions</th>
@@ -2001,7 +2002,7 @@ function StudentsTabInner() {
                     {loadingDirectory ? (
                       <tr>
                         <td
-                          colSpan={registerView === 'active' || registerView === 'tc' ? 12 : 11}
+                          colSpan={registerView === 'active' || registerView === 'tc' ? 13 : 12}
                           className="p-10 text-center text-on-surface-variant"
                         >
                           <div className="inline-flex items-center gap-2 font-semibold">
@@ -2013,7 +2014,7 @@ function StudentsTabInner() {
                     ) : filteredStudents.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={registerView === 'active' || registerView === 'tc' ? 12 : 11}
+                          colSpan={registerView === 'active' || registerView === 'tc' ? 13 : 12}
                           className="p-8 text-center text-on-surface-variant"
                         >
                           <div className="inline-flex flex-col items-center gap-1.5">
@@ -2165,6 +2166,9 @@ function StudentsTabInner() {
                           </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
                             {s.gender || 'Male'}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            {s.religionGroup || '—'}
                           </td>
                           <td className="py-2.5 px-3 min-w-[140px] text-on-surface">
                             {s.fatherName || '—'}

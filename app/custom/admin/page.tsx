@@ -1,23 +1,69 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { useERPStore } from '@/lib/store';
 import { resolveEffectivePermissions } from '@/lib/rbac';
 import AdminSidebar, { AdminTab } from '@/components/admin/AdminSidebar';
 import AdminHeader from '@/components/admin/AdminHeader';
-import DashboardTab from '@/components/admin/DashboardTab';
-import CMSTab from '@/components/admin/CMSTab';
-import AcademicsSetupTab from '@/components/admin/AcademicsSetupTab';
-import StudentsTab from '@/components/admin/StudentsTab';
-import TeachersTab from '@/components/admin/TeachersTab';
-import AdmissionsTab from '@/components/admin/AdmissionsTab';
-import ExaminationsTab from '@/components/admin/ExaminationsTab';
-import DocumentsTab from '@/components/admin/DocumentsTab';
-import BillingTab from '@/components/admin/BillingTab';
-import SmsTab from '@/components/admin/SmsTab';
-import SystemTab from '@/components/admin/SystemTab';
-import DailyAttendancePanel from '@/components/common/DailyAttendancePanel';
+
+function TabLoadingFallback() {
+  return (
+    <div className="p-8 rounded-2xl bg-surface-container-low/50 border border-outline-variant/20 text-xs font-semibold text-on-surface-variant animate-pulse">
+      Loading module...
+    </div>
+  );
+}
+
+const DashboardTab = dynamic(() => import('@/components/admin/DashboardTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const CMSTab = dynamic(() => import('@/components/admin/CMSTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const AcademicsSetupTab = dynamic(() => import('@/components/admin/AcademicsSetupTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const StudentsTab = dynamic(() => import('@/components/admin/StudentsTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const TeachersTab = dynamic(() => import('@/components/admin/TeachersTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const AdmissionsTab = dynamic(() => import('@/components/admin/AdmissionsTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const ExaminationsTab = dynamic(() => import('@/components/admin/ExaminationsTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const DocumentsTab = dynamic(() => import('@/components/admin/DocumentsTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const BillingTab = dynamic(() => import('@/components/admin/BillingTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const SmsTab = dynamic(() => import('@/components/admin/SmsTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const SystemTab = dynamic(() => import('@/components/admin/SystemTab'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
+const DailyAttendancePanel = dynamic(() => import('@/components/common/DailyAttendancePanel'), {
+  ssr: false,
+  loading: TabLoadingFallback,
+});
 
 export default function CustomAdminPage() {
   const router = useRouter();

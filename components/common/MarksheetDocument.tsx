@@ -27,7 +27,11 @@ import {
   resolveMarksheetFontCss,
 } from '@/lib/marksheet-fonts';
 import { registerGlobalMarksheetPrintCalibrator } from '@/lib/marksheet-pdf';
-import { findAcademicClassForContext, formatDateDDMMYYYY } from '@/lib/academic-helpers';
+import {
+  findAcademicClassForContext,
+  formatCleanMark,
+  formatDateDDMMYYYY,
+} from '@/lib/academic-helpers';
 import { buildMailMergeContext, resolveMailMergeText } from '@/lib/mail-merge';
 import CustomTableBlockRenderer from '@/components/common/CustomTableBlockRenderer';
 import { computeSubjectHighestMarksMap } from '@/lib/exam-reports';
@@ -98,6 +102,7 @@ export const DEFAULT_MARKSHEET_LABELS: Required<MarksheetLabelsConfig> = {
   cqColLabel: 'CQ',
   mcqColLabel: 'MCQ',
   pracColLabel: 'Prac',
+  convertedSubtotalColLabel: 'Conv.',
   totalColLabel: 'Total',
   highestColLabel: 'Highest',
   gpColLabel: 'GP',
@@ -201,6 +206,7 @@ export const DEFAULT_BD_BOARD_GEOMETRY: Required<
     cq: 46,
     mcq: 38,
     prac: 38,
+    convertedSubtotal: 44,
     total: 44,
     highest: 44,
     grade: 42,
@@ -220,6 +226,7 @@ const VALID_COLUMN_KEYS: MarksheetTableColumnKey[] = [
   'cq',
   'mcq',
   'prac',
+  'convertedSubtotal',
   'components',
   'total',
   'highest',
@@ -1170,6 +1177,29 @@ export default function MarksheetDocument({
   const showPracCol = displaySubjects.some((s) =>
     typeof s.practicalEnabled === 'boolean' ? s.practicalEnabled : true
   );
+  const classToggleShowConv = Boolean(
+    exam?.classShowConvertedSubtotal && exam.classShowConvertedSubtotal[result.className]
+  );
+  const hasWrittenConversionInResult = displaySubjects.some(
+    (s) => Boolean(s.writtenConversionActive) || (s.combinedPapers || []).some((p) => Boolean(p.writtenConversionActive))
+  );
+  const showConvertedSubtotalCol = classToggleShowConv && hasWrittenConversionInResult;
+  const convertedSubtotalHeaderLabel = (() => {
+    if (L.convertedSubtotalColLabel && L.convertedSubtotalColLabel !== 'Conv.') {
+      return L.convertedSubtotalColLabel;
+    }
+    const labels = Array.from(
+      new Set(
+        displaySubjects
+          .flatMap((s) => [
+            s.writtenConversionLabel,
+            ...(s.combinedPapers || []).map((p) => p.writtenConversionLabel),
+          ])
+          .filter(Boolean) as string[]
+      )
+    );
+    return labels.length === 1 ? `Sub (${labels[0]})` : L.convertedSubtotalColLabel || 'Conv.';
+  })();
 
   const customHeadersMap = new Map<string, string>();
   for (const sub of displaySubjects) {
@@ -2561,6 +2591,7 @@ export default function MarksheetDocument({
           | 'cq'
           | 'mcq'
           | 'prac'
+          | 'convertedSubtotal'
           | 'total'
           | 'highest'
           | 'gp'
@@ -2570,36 +2601,39 @@ export default function MarksheetDocument({
 
   const orderedTableColumns: ConcreteTableColumn[] = [];
   const emittedCustomCols = new Set<string>();
+  const hasExplicitSplit = t.tableColumnOrder.some(
+    (k) => k === 'ct' || k === 'cq' || k === 'mcq' || k === 'prac' || k === 'convertedSubtotal'
+  );
+  const emitCanonicalSplitOrder = () => {
+    if (showCqCol) orderedTableColumns.push({ kind: 'cq' });
+    if (showMcqCol) orderedTableColumns.push({ kind: 'mcq' });
+    if (showPracCol) orderedTableColumns.push({ kind: 'prac' });
+    if (showConvertedSubtotalCol) orderedTableColumns.push({ kind: 'convertedSubtotal' });
+    if (ctActive) orderedTableColumns.push({ kind: 'ct' });
+    for (const c of customColumns) {
+      if (!emittedCustomCols.has(c.key)) {
+        emittedCustomCols.add(c.key);
+        orderedTableColumns.push({ kind: 'custom', col: c });
+      }
+    }
+  };
+  let splitEmitted = false;
   for (const colKey of t.tableColumnOrder) {
     if (colKey === 'sl' && t.showSlCol) orderedTableColumns.push({ kind: 'sl' });
     else if (colKey === 'code' && t.showSubjectCode) orderedTableColumns.push({ kind: 'code' });
     else if (colKey === 'subject') orderedTableColumns.push({ kind: 'subject' });
     else if (colKey === 'full' && t.showFullMarksCol) orderedTableColumns.push({ kind: 'full' });
     else if (colKey === 'pass' && t.showPassMarksCol) orderedTableColumns.push({ kind: 'pass' });
-    else if (colKey === 'ct') {
-      if (ctActive) orderedTableColumns.push({ kind: 'ct' });
-    } else if (colKey === 'cq') {
-      if (showCqCol) orderedTableColumns.push({ kind: 'cq' });
-    } else if (colKey === 'mcq') {
-      if (showMcqCol) orderedTableColumns.push({ kind: 'mcq' });
-    } else if (colKey === 'prac') {
-      if (showPracCol) orderedTableColumns.push({ kind: 'prac' });
-      for (const c of customColumns) {
-        if (!emittedCustomCols.has(c.key)) {
-          emittedCustomCols.add(c.key);
-          orderedTableColumns.push({ kind: 'custom', col: c });
-        }
+    else if (colKey === 'components') {
+      if (!splitEmitted) {
+        splitEmitted = true;
+        emitCanonicalSplitOrder();
       }
-    } else if (colKey === 'components') {
-      if (ctActive) orderedTableColumns.push({ kind: 'ct' });
-      if (showCqCol) orderedTableColumns.push({ kind: 'cq' });
-      if (showMcqCol) orderedTableColumns.push({ kind: 'mcq' });
-      if (showPracCol) orderedTableColumns.push({ kind: 'prac' });
-      for (const c of customColumns) {
-        if (!emittedCustomCols.has(c.key)) {
-          emittedCustomCols.add(c.key);
-          orderedTableColumns.push({ kind: 'custom', col: c });
-        }
+    } else if (hasExplicitSplit && (colKey === 'ct' || colKey === 'cq' || colKey === 'mcq' || colKey === 'prac' || colKey === 'convertedSubtotal')) {
+      // Keep canonical base heads -> converted subtotal -> CT -> custom order
+      if (!splitEmitted) {
+        splitEmitted = true;
+        emitCanonicalSplitOrder();
       }
     } else if (colKey === 'total') orderedTableColumns.push({ kind: 'total' });
     else if (colKey === 'highest' && t.showHighestMarksCol)
@@ -2770,7 +2804,7 @@ export default function MarksheetDocument({
                         ) : paper.isAbsent ? (
                           <span className="text-red-600 font-bold">AB</span>
                         ) : (
-                          paper.ct ?? '—'
+                          formatCleanMark(paper.ct)
                         )}
                       </td>
                     );
@@ -2786,7 +2820,7 @@ export default function MarksheetDocument({
                         ) : paper.isAbsent ? (
                           <span className="text-red-600 font-bold">AB</span>
                         ) : (
-                          paper.cq
+                          formatCleanMark(paper.cq)
                         )}
                       </td>
                     );
@@ -2802,7 +2836,7 @@ export default function MarksheetDocument({
                         ) : paper.isAbsent ? (
                           <span className="text-red-600 font-bold">AB</span>
                         ) : (
-                          paper.mcq
+                          formatCleanMark(paper.mcq)
                         )}
                       </td>
                     );
@@ -2818,18 +2852,35 @@ export default function MarksheetDocument({
                         ) : paper.isAbsent ? (
                           <span className="text-red-600 font-bold">AB</span>
                         ) : (
-                          paper.practical
+                          formatCleanMark(paper.practical)
+                        )}
+                      </td>
+                    );
+                  }
+                  if (colDesc.kind === 'convertedSubtotal') {
+                    return (
+                      <td
+                        key={`c-${cIdx}`}
+                        className={`${rowPy} px-1.5 border border-slate-300 font-mono tabular-nums bg-sky-50/50 font-semibold`}
+                      >
+                        {paper.isAbsent ? (
+                          <span className="text-red-600 font-bold">AB</span>
+                        ) : (
+                          formatCleanMark(paper.writtenConvertedSubtotal ?? paper.cq + paper.mcq + paper.practical)
                         )}
                       </td>
                     );
                   }
                   if (colDesc.kind === 'custom') {
+                    const matched = (paper.customComponents || []).find(
+                      (c) => c.label.trim().toLowerCase() === colDesc.col.key
+                    );
                     return (
                       <td
                         key={`c-${cIdx}-${colDesc.col.key}`}
                         className={`${rowPy} px-1.5 border border-slate-300 font-mono tabular-nums bg-indigo-50/30`}
                       >
-                        —
+                        {!matched ? '—' : paper.isAbsent ? <span className="text-red-600 font-bold">AB</span> : formatCleanMark(matched.convertedMarks)}
                       </td>
                     );
                   }
@@ -3046,7 +3097,7 @@ export default function MarksheetDocument({
                 ) : sub.isAbsent ? (
                   <span className="text-red-600 font-bold">AB</span>
                 ) : (
-                  sub.ct ?? '—'
+                  formatCleanMark(sub.ct)
                 )}
               </td>
             );
@@ -3062,7 +3113,7 @@ export default function MarksheetDocument({
                 ) : sub.isAbsent ? (
                   <span className="text-red-600 font-bold">AB</span>
                 ) : (
-                  sub.cq
+                  formatCleanMark(sub.cq)
                 )}
               </td>
             );
@@ -3078,7 +3129,7 @@ export default function MarksheetDocument({
                 ) : sub.isAbsent ? (
                   <span className="text-red-600 font-bold">AB</span>
                 ) : (
-                  sub.mcq
+                  formatCleanMark(sub.mcq)
                 )}
               </td>
             );
@@ -3094,7 +3145,21 @@ export default function MarksheetDocument({
                 ) : sub.isAbsent ? (
                   <span className="text-red-600 font-bold">AB</span>
                 ) : (
-                  sub.practical
+                  formatCleanMark(sub.practical)
+                )}
+              </td>
+            );
+          }
+          if (colDesc.kind === 'convertedSubtotal') {
+            return (
+              <td
+                key={`c-${cIdx}`}
+                className={`${rowPy} px-1.5 border border-slate-300 font-mono tabular-nums bg-sky-50/50 font-semibold`}
+              >
+                {sub.isAbsent ? (
+                  <span className="text-red-600 font-bold">AB</span>
+                ) : (
+                  formatCleanMark(sub.writtenConvertedSubtotal ?? sub.cq + sub.mcq + sub.practical)
                 )}
               </td>
             );
@@ -3113,7 +3178,7 @@ export default function MarksheetDocument({
                 ) : sub.isAbsent ? (
                   <span className="text-red-600 font-bold">AB</span>
                 ) : (
-                  matched.convertedMarks
+                  formatCleanMark(matched.convertedMarks)
                 )}
               </td>
             );
@@ -3127,7 +3192,7 @@ export default function MarksheetDocument({
                 {sub.isAbsent ? (
                   <span className="text-red-700 font-bold">AB</span>
                 ) : (
-                  sub.total
+                  formatCleanMark(sub.total)
                 )}
               </td>
             );
@@ -3477,6 +3542,22 @@ export default function MarksheetDocument({
         </th>
       );
     }
+    if (colDesc.kind === 'convertedSubtotal') {
+      return (
+        <th
+          key={`h-${cIdx}`}
+          rowSpan={rowSpan}
+          className={`${rowPy} px-1.5 border border-slate-300 bg-sky-50 text-sky-900 font-semibold`}
+        >
+          <InlineEditable
+            {...editableBindings('convertedSubtotalColLabel')}
+            value={convertedSubtotalHeaderLabel}
+            isEditMode={isInlineEditMode}
+            onCommit={(v) => onUpdateLabel?.('convertedSubtotalColLabel', v)}
+          />
+        </th>
+      );
+    }
     if (colDesc.kind === 'custom') {
       return (
         <th
@@ -3564,6 +3645,7 @@ export default function MarksheetDocument({
             colDesc.kind === 'cq' ||
             colDesc.kind === 'mcq' ||
             colDesc.kind === 'prac' ||
+            colDesc.kind === 'convertedSubtotal' ||
             colDesc.kind === 'custom') &&
             grp.columnKeys.includes('components'))
       ) || null
@@ -4116,6 +4198,8 @@ export default function MarksheetDocument({
       mcqOn: boolean;
       prac: number;
       pracOn: boolean;
+      writtenConvertedSubtotal?: number;
+      customComponents?: ExamResultRecord['subjects'][number]['customComponents'];
       isAbsent: boolean;
       totalMarks: number;
       highestMarks?: number;
@@ -4184,6 +4268,8 @@ export default function MarksheetDocument({
               mcqOn: typeof p.mcqEnabled === 'boolean' ? p.mcqEnabled : p.mcq > 0,
               prac: p.practical,
               pracOn: typeof p.practicalEnabled === 'boolean' ? p.practicalEnabled : p.practical > 0,
+              writtenConvertedSubtotal: p.writtenConvertedSubtotal ?? p.cq + p.mcq + p.practical,
+              customComponents: p.customComponents,
               isAbsent: Boolean(p.isAbsent),
               totalMarks: isIndividual ? p.total : sub.total,
               highestMarks: subHighest,
@@ -4210,6 +4296,8 @@ export default function MarksheetDocument({
             mcqOn: typeof sub.mcqEnabled === 'boolean' ? sub.mcqEnabled : sub.mcq > 0,
             prac: sub.practical,
             pracOn: typeof sub.practicalEnabled === 'boolean' ? sub.practicalEnabled : sub.practical > 0,
+            writtenConvertedSubtotal: sub.writtenConvertedSubtotal ?? sub.cq + sub.mcq + sub.practical,
+            customComponents: sub.customComponents,
             isAbsent: Boolean(sub.isAbsent),
             totalMarks: sub.total,
             highestMarks: subHighest,
@@ -4237,10 +4325,12 @@ export default function MarksheetDocument({
       1 + // subject name
       (showFull ? 1 : 0) +
       (showPass ? 1 : 0) +
-      (ctActive ? 1 : 0) +
       (showCqCol ? 1 : 0) +
       (showMcqCol ? 1 : 0) +
       (showPracCol ? 1 : 0) +
+      (showConvertedSubtotalCol ? 1 : 0) +
+      (ctActive ? 1 : 0) +
+      customColumns.length +
       1 + // total marks
       (showHighest ? 1 : 0) +
       1 + // letter grade
@@ -4888,19 +4978,6 @@ export default function MarksheetDocument({
                     />
                   </th>
                 )}
-                {ctActive && (
-                  <th
-                    className="border border-slate-500"
-                    style={{ ...cellPadStyle, ...colStyle(cw.ct) }}
-                  >
-                    <InlineEditable
-                      {...editableBindings('ctColLabel')}
-                      value={L.ctColLabel || 'CT'}
-                      isEditMode={isInlineEditMode}
-                      onCommit={(v) => onUpdateLabel?.('ctColLabel', v)}
-                    />
-                  </th>
-                )}
                 {showCqCol && (
                   <th
                     className="border border-slate-500"
@@ -4940,6 +5017,41 @@ export default function MarksheetDocument({
                     />
                   </th>
                 )}
+                {showConvertedSubtotalCol && (
+                  <th
+                    className="border border-slate-500 bg-sky-50/70"
+                    style={{ ...cellPadStyle, ...colStyle(cw.convertedSubtotal) }}
+                  >
+                    <InlineEditable
+                      {...editableBindings('convertedSubtotalColLabel')}
+                      value={convertedSubtotalHeaderLabel}
+                      isEditMode={isInlineEditMode}
+                      onCommit={(v) => onUpdateLabel?.('convertedSubtotalColLabel', v)}
+                    />
+                  </th>
+                )}
+                {ctActive && (
+                  <th
+                    className="border border-slate-500"
+                    style={{ ...cellPadStyle, ...colStyle(cw.ct) }}
+                  >
+                    <InlineEditable
+                      {...editableBindings('ctColLabel')}
+                      value={L.ctColLabel || 'CT'}
+                      isEditMode={isInlineEditMode}
+                      onCommit={(v) => onUpdateLabel?.('ctColLabel', v)}
+                    />
+                  </th>
+                )}
+                {customColumns.map((cc) => (
+                  <th
+                    key={`bd-h-${cc.key}`}
+                    className="border border-slate-500 bg-indigo-50/50"
+                    style={cellPadStyle}
+                  >
+                    {cc.label}
+                  </th>
+                ))}
                 <th
                   className="border border-slate-500"
                   style={{ ...cellPadStyle, ...colStyle(cw.total) }}
@@ -5055,20 +5167,12 @@ export default function MarksheetDocument({
                       {row.passMarks}
                     </td>
                   )}
-                  {ctActive && (
-                    <td
-                      className="border border-slate-500 font-mono tabular-nums"
-                      style={cellPadStyle}
-                    >
-                      {!row.ctOn ? '-' : row.isAbsent ? 'AB' : row.ct ?? '-'}
-                    </td>
-                  )}
                   {showCqCol && (
                     <td
                       className="border border-slate-500 font-mono tabular-nums"
                       style={cellPadStyle}
                     >
-                      {!row.cqOn ? '-' : row.isAbsent ? 'AB' : row.cq}
+                      {!row.cqOn ? '-' : row.isAbsent ? 'AB' : formatCleanMark(row.cq)}
                     </td>
                   )}
                   {showMcqCol && (
@@ -5076,7 +5180,7 @@ export default function MarksheetDocument({
                       className="border border-slate-500 font-mono tabular-nums"
                       style={cellPadStyle}
                     >
-                      {!row.mcqOn ? '-' : row.isAbsent ? 'AB' : row.mcq}
+                      {!row.mcqOn ? '-' : row.isAbsent ? 'AB' : formatCleanMark(row.mcq)}
                     </td>
                   )}
                   {showPracCol && (
@@ -5084,9 +5188,39 @@ export default function MarksheetDocument({
                       className="border border-slate-500 font-mono tabular-nums"
                       style={cellPadStyle}
                     >
-                      {!row.pracOn ? '-' : row.isAbsent ? 'AB' : row.prac}
+                      {!row.pracOn ? '-' : row.isAbsent ? 'AB' : formatCleanMark(row.prac)}
                     </td>
                   )}
+                  {showConvertedSubtotalCol && (
+                    <td
+                      className="border border-slate-500 font-mono tabular-nums font-semibold bg-sky-50/40"
+                      style={cellPadStyle}
+                    >
+                      {row.isAbsent ? 'AB' : formatCleanMark(row.writtenConvertedSubtotal)}
+                    </td>
+                  )}
+                  {ctActive && (
+                    <td
+                      className="border border-slate-500 font-mono tabular-nums"
+                      style={cellPadStyle}
+                    >
+                      {!row.ctOn ? '-' : row.isAbsent ? 'AB' : formatCleanMark(row.ct)}
+                    </td>
+                  )}
+                  {customColumns.map((cc) => {
+                    const matched = (row.customComponents || []).find(
+                      (c) => c.label.trim().toLowerCase() === cc.key
+                    );
+                    return (
+                      <td
+                        key={`bd-c-${cc.key}`}
+                        className="border border-slate-500 font-mono tabular-nums bg-indigo-50/20"
+                        style={cellPadStyle}
+                      >
+                        {!matched ? '-' : row.isAbsent ? 'AB' : formatCleanMark(matched.convertedMarks)}
+                      </td>
+                    );
+                  })}
 
                   {row.showGroupMergedCells && (
                     <>
@@ -5098,7 +5232,7 @@ export default function MarksheetDocument({
                         {row.isAbsent ? (
                           <span className="text-red-700 font-bold">AB</span>
                         ) : (
-                          row.totalMarks
+                          formatCleanMark(row.totalMarks)
                         )}
                       </td>
                       {showHighest && (
@@ -5246,20 +5380,12 @@ export default function MarksheetDocument({
                           {row.passMarks}
                         </td>
                       )}
-                      {ctActive && (
-                        <td
-                          className="border border-slate-500 font-mono tabular-nums"
-                          style={cellPadStyle}
-                        >
-                          {!row.ctOn ? '-' : row.isAbsent ? 'AB' : row.ct ?? '-'}
-                        </td>
-                      )}
                       {showCqCol && (
                         <td
                           className="border border-slate-500 font-mono tabular-nums"
                           style={cellPadStyle}
                         >
-                          {!row.cqOn ? '-' : row.isAbsent ? 'AB' : row.cq}
+                          {!row.cqOn ? '-' : row.isAbsent ? 'AB' : formatCleanMark(row.cq)}
                         </td>
                       )}
                       {showMcqCol && (
@@ -5267,7 +5393,7 @@ export default function MarksheetDocument({
                           className="border border-slate-500 font-mono tabular-nums"
                           style={cellPadStyle}
                         >
-                          {!row.mcqOn ? '-' : row.isAbsent ? 'AB' : row.mcq}
+                          {!row.mcqOn ? '-' : row.isAbsent ? 'AB' : formatCleanMark(row.mcq)}
                         </td>
                       )}
                       {showPracCol && (
@@ -5275,9 +5401,39 @@ export default function MarksheetDocument({
                           className="border border-slate-500 font-mono tabular-nums"
                           style={cellPadStyle}
                         >
-                          {!row.pracOn ? '-' : row.isAbsent ? 'AB' : row.prac}
+                          {!row.pracOn ? '-' : row.isAbsent ? 'AB' : formatCleanMark(row.prac)}
                         </td>
                       )}
+                      {showConvertedSubtotalCol && (
+                        <td
+                          className="border border-slate-500 font-mono tabular-nums font-semibold bg-sky-50/40"
+                          style={cellPadStyle}
+                        >
+                          {row.isAbsent ? 'AB' : formatCleanMark(row.writtenConvertedSubtotal)}
+                        </td>
+                      )}
+                      {ctActive && (
+                        <td
+                          className="border border-slate-500 font-mono tabular-nums"
+                          style={cellPadStyle}
+                        >
+                          {!row.ctOn ? '-' : row.isAbsent ? 'AB' : formatCleanMark(row.ct)}
+                        </td>
+                      )}
+                      {customColumns.map((cc) => {
+                        const matched = (row.customComponents || []).find(
+                          (c) => c.label.trim().toLowerCase() === cc.key
+                        );
+                        return (
+                          <td
+                            key={`bd-f-${cc.key}`}
+                            className="border border-slate-500 font-mono tabular-nums bg-indigo-50/20"
+                            style={cellPadStyle}
+                          >
+                            {!matched ? '-' : row.isAbsent ? 'AB' : formatCleanMark(matched.convertedMarks)}
+                          </td>
+                        );
+                      })}
                       <td
                         className="border border-slate-500 font-mono tabular-nums font-semibold"
                         style={cellPadStyle}
@@ -5285,7 +5441,7 @@ export default function MarksheetDocument({
                         {row.isAbsent ? (
                           <span className="text-red-700 font-bold">AB</span>
                         ) : (
-                          row.totalMarks
+                          formatCleanMark(row.totalMarks)
                         )}
                       </td>
                       {showHighest && (

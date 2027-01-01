@@ -14,6 +14,7 @@ import {
   getEffectiveConversionPercent,
   isSubjectComponentEnabled,
   resolveSubjectCTConfig,
+  roundTo2Decimals,
   sortSubjectsByOrder,
   subjectAppliesToStudent,
 } from './academic-helpers';
@@ -127,6 +128,22 @@ export function evaluateSubjectResult(
       };
     });
 
+  const activeBaseConvs: number[] = [];
+  if (cqEnabled) activeBaseConvs.push(getEffectiveConversionPercent(subject.components.cq.conversionPercent));
+  if (mcqEnabled) activeBaseConvs.push(getEffectiveConversionPercent(subject.components.mcq.conversionPercent));
+  if (practicalEnabled) activeBaseConvs.push(getEffectiveConversionPercent(subject.components.practical.conversionPercent));
+  const legacyRatioActive = ctConfig.enabled && ctConfig.mode === 'legacy-exam' && ctConfig.writtenRatioPercent < 100;
+  const writtenConversionActive =
+    activeBaseConvs.some((p) => p < 100) || legacyRatioActive;
+  const uniqueConvs = Array.from(new Set(activeBaseConvs.filter((p) => p < 100)));
+  const writtenConversionLabel = legacyRatioActive
+    ? `${ctConfig.writtenRatioPercent}%`
+    : uniqueConvs.length === 1
+    ? `${uniqueConvs[0]}%`
+    : writtenConversionActive
+    ? 'Conv.'
+    : undefined;
+
   if (entry.isAbsent) {
     return {
       order: subject.order,
@@ -150,6 +167,9 @@ export function evaluateSubjectResult(
       practicalPass,
       practicalFull,
       practicalEnabled,
+      writtenConvertedSubtotal: 0,
+      writtenConversionActive,
+      writtenConversionLabel,
       customComponents: buildCustomBreakdowns(true),
       total: 0,
       fullMarks: totalFullMarks,
@@ -178,35 +198,42 @@ export function evaluateSubjectResult(
     : 0;
 
   const customBreakdowns = buildCustomBreakdowns(false);
-  const customTotal = customBreakdowns.reduce((sum, c) => sum + c.convertedMarks, 0);
+  const customTotal = roundTo2Decimals(
+    customBreakdowns.reduce((sum, c) => sum + c.convertedMarks, 0)
+  );
+  const baseConvertedSum = roundTo2Decimals(cqScore + mcqScore + pracScore);
 
   let effectiveCtDisplay: number | undefined = undefined;
   let ctRaw: number | undefined = undefined;
   let isCtPassed = true;
+  let writtenConvertedSubtotal = baseConvertedSum;
   let total = 0;
 
   if (ctConfig.enabled && ctConfig.mode === 'subject') {
     const rawCt = Math.min(ctConfig.fullMarks, Math.max(0, Number(entry.ct ?? 0) || 0));
     const convertedCt = calcConvertedMark(rawCt, ctConfig.conversionPercent);
-    ctRaw = rawCt;
+    ctRaw = roundTo2Decimals(rawCt);
     effectiveCtDisplay = convertedCt;
     isCtPassed = rawCt >= ctConfig.passMarks;
-    total = Math.min(totalFullMarks, cqScore + mcqScore + pracScore + convertedCt + customTotal);
+    total = Math.min(
+      totalFullMarks,
+      Math.round(baseConvertedSum + convertedCt + customTotal)
+    );
   } else if (ctConfig.enabled && ctConfig.mode === 'legacy-exam') {
     const rawCt = Math.min(ctConfig.fullMarks, Math.max(0, Number(entry.ct ?? 0) || 0));
-    ctRaw = rawCt;
-    effectiveCtDisplay = rawCt;
-    const writtenTotal = cqScore + mcqScore + pracScore;
-    const writtenScaled = writtenTotal * (ctConfig.writtenRatioPercent / 100);
+    ctRaw = roundTo2Decimals(rawCt);
+    effectiveCtDisplay = roundTo2Decimals(rawCt);
+    const writtenScaled = roundTo2Decimals(baseConvertedSum * (ctConfig.writtenRatioPercent / 100));
+    writtenConvertedSubtotal = writtenScaled;
     const ctWeightRatio = Math.max(0, 100 - ctConfig.writtenRatioPercent) / 100;
     const nonCustomBaseFull = Math.max(
       0,
       totalFullMarks - customBreakdowns.reduce((sum, c) => sum + c.fullMarks, 0)
     );
     const ctScaled = (rawCt / Math.max(1, ctConfig.fullMarks)) * ctWeightRatio * nonCustomBaseFull;
-    total = Math.min(totalFullMarks, Math.round(writtenScaled + ctScaled) + customTotal);
+    total = Math.min(totalFullMarks, Math.round(writtenScaled + ctScaled + customTotal));
   } else {
-    total = Math.min(totalFullMarks, cqScore + mcqScore + pracScore + customTotal);
+    total = Math.min(totalFullMarks, Math.round(baseConvertedSum + customTotal));
   }
 
   const isCqPassed = !cqEnabled || rawCq >= subject.components.cq.passMarks;
@@ -248,6 +275,9 @@ export function evaluateSubjectResult(
       practicalPass,
       practicalFull,
       practicalEnabled,
+      writtenConvertedSubtotal,
+      writtenConversionActive,
+      writtenConversionLabel,
       customComponents: customBreakdowns,
       total,
       fullMarks: totalFullMarks,
@@ -283,6 +313,9 @@ export function evaluateSubjectResult(
     practicalPass,
     practicalFull,
     practicalEnabled,
+    writtenConvertedSubtotal,
+    writtenConversionActive,
+    writtenConversionLabel,
     customComponents: customBreakdowns,
     total,
     fullMarks: totalFullMarks,
@@ -345,6 +378,9 @@ function evaluateCombinedPaperGroup(
   let mcq = 0;
   let practical = 0;
   let ct = 0;
+  let writtenConvertedSubtotal = 0;
+  let writtenConversionActive = false;
+  const writtenConvLabels = new Set<string>();
   let total = 0;
   let hasAnyAbsent = false;
 
@@ -383,21 +419,26 @@ function evaluateCombinedPaperGroup(
 
     if (item.isAbsent) hasAnyAbsent = true;
 
-    cq += singleEval.cq;
-    mcq += singleEval.mcq;
-    practical += singleEval.practical;
-    ct += singleEval.ct || 0;
+    cq = roundTo2Decimals(cq + singleEval.cq);
+    mcq = roundTo2Decimals(mcq + singleEval.mcq);
+    practical = roundTo2Decimals(practical + singleEval.practical);
+    ct = roundTo2Decimals(ct + (singleEval.ct || 0));
+    writtenConvertedSubtotal = roundTo2Decimals(
+      writtenConvertedSubtotal + (singleEval.writtenConvertedSubtotal ?? 0)
+    );
+    if (singleEval.writtenConversionActive) writtenConversionActive = true;
+    if (singleEval.writtenConversionLabel) writtenConvLabels.add(singleEval.writtenConversionLabel);
     total += singleEval.total;
 
     for (const c of singleEval.customComponents || []) {
       const key = c.label.trim().toLowerCase();
       const prev = customMap.get(key);
       if (prev) {
-        prev.rawMarks += c.rawMarks;
-        prev.convertedMarks += c.convertedMarks;
-        prev.fullMarks += c.fullMarks;
-        prev.passMarks += c.passMarks;
-        prev.rawFullMarks += c.rawFullMarks;
+        prev.rawMarks = roundTo2Decimals(prev.rawMarks + c.rawMarks);
+        prev.convertedMarks = roundTo2Decimals(prev.convertedMarks + c.convertedMarks);
+        prev.fullMarks = roundTo2Decimals(prev.fullMarks + c.fullMarks);
+        prev.passMarks = roundTo2Decimals(prev.passMarks + c.passMarks);
+        prev.rawFullMarks = roundTo2Decimals(prev.rawFullMarks + c.rawFullMarks);
       } else {
         customMap.set(key, { ...c });
       }
@@ -418,6 +459,9 @@ function evaluateCombinedPaperGroup(
       practical: singleEval.practical,
       practicalEnabled: singleEval.practicalEnabled,
       practicalFull: singleEval.practicalFull,
+      writtenConvertedSubtotal: singleEval.writtenConvertedSubtotal,
+      writtenConversionActive: singleEval.writtenConversionActive,
+      writtenConversionLabel: singleEval.writtenConversionLabel,
       customComponents: singleEval.customComponents,
       total: singleEval.total,
       fullMarks: singleEval.fullMarks,
@@ -425,13 +469,27 @@ function evaluateCombinedPaperGroup(
     });
   }
 
+  cqFull = roundTo2Decimals(cqFull);
+  mcqFull = roundTo2Decimals(mcqFull);
+  pracFull = roundTo2Decimals(pracFull);
+  ctFull = roundTo2Decimals(ctFull);
+  ctPassSum = roundTo2Decimals(ctPassSum);
+  totalFull = roundTo2Decimals(totalFull);
+
+  const writtenConversionLabel =
+    writtenConvLabels.size === 1
+      ? Array.from(writtenConvLabels)[0]
+      : writtenConversionActive
+      ? 'Conv.'
+      : undefined;
+
   const cqPass = cqEnabled ? calcNctbPassMark(cqFull) : 0;
   const mcqPass = mcqEnabled ? calcNctbPassMark(mcqFull) : 0;
   const practicalPass = pracEnabled ? calcNctbPassMark(pracFull) : 0;
   const totalPass = calcNctbPassMark(totalFull);
   const customComponents = Array.from(customMap.values());
 
-  const finalTotal = hasAnyAbsent ? 0 : total;
+  const finalTotal = hasAnyAbsent ? 0 : Math.min(totalFull, Math.round(total));
   const isCustomPassed = customComponents.every((c) => c.convertedMarks >= c.passMarks);
   const isCtPassed = ctPassSum <= 0 || ct >= ctPassSum;
   const isCombinedAggregatePassed =
@@ -479,6 +537,9 @@ function evaluateCombinedPaperGroup(
       practicalPass,
       practicalFull: pracFull,
       practicalEnabled: pracEnabled,
+      writtenConvertedSubtotal,
+      writtenConversionActive,
+      writtenConversionLabel,
       customComponents,
       total: finalTotal,
       fullMarks: totalFull,
@@ -514,6 +575,9 @@ function evaluateCombinedPaperGroup(
     practicalPass,
     practicalFull: pracFull,
     practicalEnabled: pracEnabled,
+    writtenConvertedSubtotal,
+    writtenConversionActive,
+    writtenConversionLabel,
     customComponents,
     total: finalTotal,
     fullMarks: totalFull,
@@ -761,6 +825,9 @@ export function compileStudentExamRecord(
     }
   }
 
+  totalMarksObtained = Math.round(totalMarksObtained);
+  totalFullMarks = roundTo2Decimals(totalFullMarks);
+
   const gpaWithoutFourth =
     mainSubjectCount > 0
       ? Number((totalMainGradePoints / mainSubjectCount).toFixed(2))
@@ -927,6 +994,9 @@ export function compileJoinedExamRecord(
       if (!unit.breakdown.isPassed) hasMainFail = true;
     }
   }
+
+  joinedTotalMarks = Math.round(joinedTotalMarks);
+  joinedFullMarks = roundTo2Decimals(joinedFullMarks);
 
   let joinedGPA = 0;
   if (!hasMainFail && mainCount > 0 && gradingMode !== 'marks-only') {

@@ -560,14 +560,33 @@ export function getEffectiveConversionPercent(conversionPercent?: number | null)
   return Math.min(100, Math.max(1, n));
 }
 
+export function roundTo2Decimals(value: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  const rounded = Math.round((n + Number.EPSILON) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function formatCleanMark(value?: number | string | null): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value);
+  const rounded = roundTo2Decimals(n);
+  return rounded.toFixed(2).replace(/\.?0+$/, '');
+}
+
+export function isConversionActivePercent(conversionPercent?: number | null): boolean {
+  return getEffectiveConversionPercent(conversionPercent) < 100;
+}
+
 export function calcConvertedMark(
   rawMarks: number,
   conversionPercent?: number | null
 ): number {
   const val = Number(rawMarks) || 0;
   const pct = getEffectiveConversionPercent(conversionPercent);
-  if (pct === 100) return val;
-  return Math.round(((val * pct) / 100) * 100) / 100;
+  if (pct === 100) return roundTo2Decimals(val);
+  return roundTo2Decimals((val * pct) / 100);
 }
 
 export function isSubjectComponentEnabled(comp?: Partial<SubjectComponent> | null): boolean {

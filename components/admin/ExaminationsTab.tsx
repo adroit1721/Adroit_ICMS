@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
+  CalendarCheck2,
   ChevronDown,
   Download,
   Printer,
@@ -10,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Filter,
+  Loader2,
   Search,
   X,
 } from 'lucide-react';
@@ -19,6 +22,7 @@ import {
   classSupportsGroups,
   deduplicateClassesByName,
   findAcademicClassForContext,
+  formatCleanMark,
   formatDateDDMMYYYY,
   formatGroupSectionDisplay,
   formatSubjectGroupsLabel,
@@ -53,11 +57,25 @@ import {
   ExcelMarkPreviewRow,
   parseAndValidateSubjectMarksExcel,
 } from '@/lib/excel-marks';
-import MarksheetDesignerPanel from '@/components/admin/MarksheetDesignerPanel';
-import MarksheetDocument from '@/components/common/MarksheetDocument';
-import ExcelMarkImportModal from '@/components/admin/ExcelMarkImportModal';
-import ExamReportsPanel, { ExamReportViewId } from '@/components/admin/ExamReportsPanel';
+import type { ExamReportViewId } from '@/components/admin/ExamReportsPanel';
 import { computeSubjectHighestMarksMap } from '@/lib/exam-reports';
+
+const MarksheetDesignerPanel = dynamic(
+  () => import('@/components/admin/MarksheetDesignerPanel'),
+  { ssr: false }
+);
+const MarksheetDocument = dynamic(
+  () => import('@/components/common/MarksheetDocument'),
+  { ssr: false }
+);
+const ExcelMarkImportModal = dynamic(
+  () => import('@/components/admin/ExcelMarkImportModal'),
+  { ssr: false }
+);
+const ExamReportsPanel = dynamic(
+  () => import('@/components/admin/ExamReportsPanel'),
+  { ssr: false }
+);
 
 type ExamSubTab =
   | 'announcements'
@@ -194,6 +212,17 @@ function ExaminationsTabInner() {
   const [isFirstExamFormOpen, setIsFirstExamFormOpen] = useState(true);
   const [isAnnounceExamOpen, setIsAnnounceExamOpen] = useState(false);
   const [isActiveControlsOpen, setIsActiveControlsOpen] = useState(false);
+  const [pullAttModalOpen, setPullAttModalOpen] = useState(false);
+  const [pullAttTargetCustomId, setPullAttTargetCustomId] = useState('');
+  const [pullAttFromDate, setPullAttFromDate] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-01-01`;
+  });
+  const [pullAttToDate, setPullAttToDate] = useState(getTodayDateStr);
+  const [pullAttCountLate, setPullAttCountLate] = useState(true);
+  const [pullAttCountLeave, setPullAttCountLeave] = useState(true);
+  const [pullAttLoading, setPullAttLoading] = useState(false);
+  const [pullAttSummary, setPullAttSummary] = useState<string | null>(null);
   const [isRoutineConsoleOpen, setIsRoutineConsoleOpen] = useState(false);
   const [isSubjectInclusionOpen, setIsSubjectInclusionOpen] = useState(true);
   const [isRoutineMatrixOpen, setIsRoutineMatrixOpen] = useState(true);
@@ -751,6 +780,14 @@ function ExaminationsTabInner() {
   const activeCustomHeads = currentSubject
     ? getActiveSubjectCustomComponents(currentSubject)
     : [];
+  const attendanceCustomHead = activeCustomHeads.find((c) => /attend/i.test(c.label));
+  const markEntryHasConversion = Boolean(
+    currentSubject &&
+      ((cqActive && getEffectiveConversionPercent(currentSubject.components.cq.conversionPercent) < 100) ||
+        (mcqActive && getEffectiveConversionPercent(currentSubject.components.mcq.conversionPercent) < 100) ||
+        (pracActive && getEffectiveConversionPercent(currentSubject.components.practical.conversionPercent) < 100) ||
+        (ctConfig?.mode === 'legacy-exam' && ctConfig.writtenRatioPercent < 100))
+  );
 
   const getStudentMarkState = (studentId: string) => {
     const key = scopeKey(studentId);
@@ -867,8 +904,10 @@ function ExaminationsTabInner() {
     const { draft } = getStudentMarkState(studentId);
     let nextFieldVal: number | '' = '';
     if (rawVal.trim() !== '') {
-      const parsed = parseInt(rawVal, 10);
-      nextFieldVal = Number.isNaN(parsed) ? '' : Math.min(maxMarks, Math.max(0, parsed));
+      const parsed = parseFloat(rawVal);
+      nextFieldVal = Number.isNaN(parsed)
+        ? ''
+        : Math.min(maxMarks, Math.max(0, Math.round(parsed * 100) / 100));
     }
     setLocalMarks((prev) => ({
       ...prev,
@@ -880,6 +919,75 @@ function ExaminationsTabInner() {
         },
       },
     }));
+  };
+
+  const handleOpenPullAttendanceModal = () => {
+    const defaultHead = attendanceCustomHead || activeCustomHeads[0];
+    setPullAttTargetCustomId(defaultHead?.id || '');
+    setPullAttSummary(null);
+    setPullAttModalOpen(true);
+  };
+
+  const handleRunPullAttendance = async () => {
+    if (!currentSubject || !effectiveMarkClass || !pullAttTargetCustomId || isRosterLocked) return;
+    const targetHead = activeCustomHeads.find((c) => c.id === pullAttTargetCustomId);
+    if (!targetHead) return;
+    setPullAttLoading(true);
+    setPullAttSummary(null);
+    try {
+      const res = await fetch('/api/exams/attendance-marks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          examId: currentExam.id,
+          subjectId: currentSubject.id,
+          className: effectiveMarkClass,
+          sectionName: effectiveMarkSection,
+          group: effectiveMarkGroup,
+          fromDate: pullAttFromDate,
+          toDate: pullAttToDate,
+          maxMarks: targetHead.fullMarks,
+          countLateAsPresent: pullAttCountLate,
+          countLeaveAsPresent: pullAttCountLeave,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) {
+        setPullAttSummary(json?.error || 'Could not calculate attendance marks.');
+        return;
+      }
+      const marksMap = (json.marksByStudentId || {}) as Record<
+        string,
+        { suggestedMark: number; rawMark: number; presentDays: number; workingDays: number }
+      >;
+      const updates: typeof localMarks = {};
+      let filledCount = 0;
+      let missingInRoster = 0;
+      for (const stu of eligibleStudents) {
+        const info = marksMap[stu.id];
+        if (!info) {
+          missingInRoster++;
+          continue;
+        }
+        const st = getStudentMarkState(stu.id);
+        updates[scopeKey(stu.id)] = {
+          ...st.draft,
+          customMarks: {
+            ...(st.draft.customMarks || {}),
+            [targetHead.id]: info.suggestedMark,
+          },
+        };
+        filledCount++;
+      }
+      setLocalMarks((prev) => ({ ...prev, ...updates }));
+      const msg = `Filled "${targetHead.label}" draft marks for ${filledCount} student(s) (${json.totalWorkingDays || 0} working day(s))${missingInRoster > 0 ? ` · ${missingInRoster} without attendance records` : ''}. Review and click Save Entered Marks.`;
+      setPullAttSummary(msg);
+      showToast(msg);
+    } catch {
+      setPullAttSummary('Network error while pulling attendance marks.');
+    } finally {
+      setPullAttLoading(false);
+    }
   };
 
   const handleToggleAbsent = (studentId: string, isAbsent: boolean) => {
@@ -1512,10 +1620,10 @@ function ExaminationsTabInner() {
               ? '2nd'
               : `P${idx + 1}`;
             const subCols: Array<{ key: 'ct' | 'cq' | 'mcq' | 'prac'; header: string }> = [];
-            if (pHasCt) subCols.push({ key: 'ct', header: `${shortPrefix} CT` });
             if (pHasCq) subCols.push({ key: 'cq', header: `${shortPrefix} CQ` });
             if (pHasMcq) subCols.push({ key: 'mcq', header: `${shortPrefix} MCQ` });
             if (pHasPrac) subCols.push({ key: 'prac', header: `${shortPrefix} Prac` });
+            if (pHasCt) subCols.push({ key: 'ct', header: `${shortPrefix} CT` });
             if (subCols.length === 0) subCols.push({ key: 'cq', header: `${shortPrefix} CQ` });
 
             return {
@@ -1541,13 +1649,30 @@ function ExaminationsTabInner() {
       const hasMcq = !isPaired && (subObj ? isSubjectComponentEnabled(subObj.components.mcq) : false);
       const hasPrac =
         !isPaired && (subObj ? isSubjectComponentEnabled(subObj.components.practical) : false);
+      const hasConvertedSub =
+        !isPaired &&
+        Boolean(
+          tabulationRows.some(
+            (r) => r.subjects.find((x) => x.subjectCode === code)?.writtenConversionActive
+          ) ||
+            (subObj &&
+              ((hasCq && getEffectiveConversionPercent(subObj.components.cq.conversionPercent) < 100) ||
+                (hasMcq && getEffectiveConversionPercent(subObj.components.mcq.conversionPercent) < 100) ||
+                (hasPrac && getEffectiveConversionPercent(subObj.components.practical.conversionPercent) < 100)))
+        );
+      const convLabel =
+        anySubInCohort?.writtenConversionLabel ||
+        (currentExam.enableCT && (currentExam.writtenRatioPercent ?? 100) < 100
+          ? `${currentExam.writtenRatioPercent}%`
+          : 'Conv.');
       const activeCustom = !isPaired && subObj ? getActiveSubjectCustomComponents(subObj) : [];
       const colSpan = isPaired
         ? pairedLeadCols + (isTabMarksOnly ? 2 : 3) // Papers CQ/MCQ + Comb Total + (GP + Grade | Res)
-        : (hasCt ? 1 : 0) +
-          (hasCq ? 1 : 0) +
+        : (hasCq ? 1 : 0) +
           (hasMcq ? 1 : 0) +
           (hasPrac ? 1 : 0) +
+          (hasConvertedSub ? 1 : 0) +
+          (hasCt ? 1 : 0) +
           activeCustom.length +
           2; // + Total + Grade/Status
       return {
@@ -1561,6 +1686,8 @@ function ExaminationsTabInner() {
         hasCq,
         hasMcq,
         hasPrac,
+        hasConvertedSub,
+        convLabel,
         activeCustom,
         colSpan,
       };
@@ -1598,10 +1725,11 @@ function ExaminationsTabInner() {
         }
         return cols;
       }
-      if (sub.hasCt) cols.push(`"${sub.code} CT"`);
       if (sub.hasCq) cols.push(`"${sub.code} CQ"`);
       if (sub.hasMcq) cols.push(`"${sub.code} MCQ"`);
       if (sub.hasPrac) cols.push(`"${sub.code} Prac"`);
+      if (sub.hasConvertedSub) cols.push(`"${sub.code} Sub (${sub.convLabel})"`);
+      if (sub.hasCt) cols.push(`"${sub.code} CT"`);
       for (const c of sub.activeCustom) {
         cols.push(`"${sub.code} ${c.label}"`);
       }
@@ -1654,17 +1782,17 @@ function ExaminationsTabInner() {
               } else if (p.isAbsent) {
                 cells.push('AB');
               } else if (sc.key === 'ct') {
-                cells.push(p.ct ?? '—');
+                cells.push(formatCleanMark(p.ct));
               } else if (sc.key === 'cq') {
-                cells.push(p.cq);
+                cells.push(formatCleanMark(p.cq));
               } else if (sc.key === 'mcq') {
-                cells.push(p.mcq);
+                cells.push(formatCleanMark(p.mcq));
               } else {
-                cells.push(p.practical);
+                cells.push(formatCleanMark(p.practical));
               }
             }
           }
-          cells.push(stuSub.isAbsent ? 'AB' : stuSub.total);
+          cells.push(stuSub.isAbsent ? 'AB' : formatCleanMark(stuSub.total));
           if (isTabMarksOnly) {
             cells.push(stuSub.isPassed ? 'Pass' : 'Fail');
           } else {
@@ -1674,40 +1802,46 @@ function ExaminationsTabInner() {
           return cells;
         }
         if (stuSub.isAbsent) {
-          if (colSub.hasCt) cells.push('AB');
           if (colSub.hasCq) cells.push('AB');
           if (colSub.hasMcq) cells.push('AB');
           if (colSub.hasPrac) cells.push('AB');
+          if (colSub.hasConvertedSub) cells.push('AB');
+          if (colSub.hasCt) cells.push('AB');
           for (const _c of colSub.activeCustom) cells.push('AB');
           cells.push(0);
           cells.push(isTabMarksOnly ? 'Fail' : 'F');
           return cells;
         }
-        if (colSub.hasCt) cells.push(stuSub.ct ?? '');
-        if (colSub.hasCq) cells.push(stuSub.cq);
-        if (colSub.hasMcq) cells.push(stuSub.mcq);
-        if (colSub.hasPrac) cells.push(stuSub.practical);
+        if (colSub.hasCq) cells.push(formatCleanMark(stuSub.cq));
+        if (colSub.hasMcq) cells.push(formatCleanMark(stuSub.mcq));
+        if (colSub.hasPrac) cells.push(formatCleanMark(stuSub.practical));
+        if (colSub.hasConvertedSub) {
+          cells.push(
+            formatCleanMark(stuSub.writtenConvertedSubtotal ?? stuSub.cq + stuSub.mcq + stuSub.practical)
+          );
+        }
+        if (colSub.hasCt) cells.push(stuSub.ct !== undefined ? formatCleanMark(stuSub.ct) : '');
         for (const c of colSub.activeCustom) {
           const customMatch = (stuSub.customComponents || []).find((cc) => cc.id === c.id);
-          cells.push(customMatch ? customMatch.convertedMarks : '');
+          cells.push(customMatch ? formatCleanMark(customMatch.convertedMarks) : '');
         }
-        cells.push(stuSub.total);
+        cells.push(formatCleanMark(stuSub.total));
         cells.push(isTabMarksOnly ? (stuSub.isPassed ? 'Pass' : 'Fail') : stuSub.letterGrade);
         return cells;
       });
 
       const summaryCells = isTabMarksOnly
         ? [
-            r.totalObtained,
-            r.totalFull,
+            formatCleanMark(r.totalObtained),
+            formatCleanMark(r.totalFull),
             `${r.percentage}%`,
             r.isPassed ? 'Passed' : 'Failed',
             r.classRank,
             r.sectionRank,
           ]
         : [
-            r.totalObtained,
-            r.totalFull,
+            formatCleanMark(r.totalObtained),
+            formatCleanMark(r.totalFull),
             `${r.percentage}%`,
             r.gpaWithoutFourth.toFixed(2),
             r.fourthBonus.toFixed(2),
@@ -1734,15 +1868,16 @@ function ExaminationsTabInner() {
       const cells: Array<string | number> = [];
       const padCount = colSub.isPaired
         ? colSub.pairedLeadCols
-        : (colSub.hasCt ? 1 : 0) +
-          (colSub.hasCq ? 1 : 0) +
+        : (colSub.hasCq ? 1 : 0) +
           (colSub.hasMcq ? 1 : 0) +
           (colSub.hasPrac ? 1 : 0) +
+          (colSub.hasConvertedSub ? 1 : 0) +
+          (colSub.hasCt ? 1 : 0) +
           colSub.activeCustom.length;
       for (let i = 0; i < padCount; i++) cells.push('');
       cells.push(
         cohortSubjectHighestMarks[colSub.code] !== undefined
-          ? cohortSubjectHighestMarks[colSub.code]
+          ? formatCleanMark(cohortSubjectHighestMarks[colSub.code])
           : ''
       );
       if (colSub.isPaired && !isTabMarksOnly) {
@@ -4703,6 +4838,18 @@ function ExaminationsTabInner() {
                           <UploadCloud className="w-3.5 h-3.5" />
                           <span>Upload Excel</span>
                         </button>
+                        {activeCustomHeads.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={isRosterLocked || eligibleStudents.length === 0}
+                            onClick={handleOpenPullAttendanceModal}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-bold disabled:opacity-50 cursor-pointer"
+                            title="Calculate and fill draft Attendance marks from the Daily Attendance register"
+                          >
+                            <CalendarCheck2 className="w-3.5 h-3.5" />
+                            <span>Pull from Attendance</span>
+                          </button>
+                        )}
                         {pendingCount > 0 && !isRosterLocked && (
                           <button
                             type="button"
@@ -4788,15 +4935,6 @@ function ExaminationsTabInner() {
                             <th className="py-3 px-3 font-semibold">Roll</th>
                             <th className="py-3 px-3 font-semibold">Student Name</th>
                             <th className="py-3 px-3 font-semibold text-center">Absent?</th>
-                            {ctActive && ctConfig && (
-                              <th className="py-3 px-3 font-semibold text-center bg-amber-500/10 text-amber-900">
-                                CT (Max {ctConfig.fullMarks}
-                                {ctConfig.mode === 'subject' && ctConfig.conversionPercent < 100
-                                  ? ` · ${ctConfig.conversionPercent}%`
-                                  : ''}
-                                )
-                              </th>
-                            )}
                             {cqActive && (
                               <th className="py-3 px-3 font-semibold text-center">
                                 CQ (Max {currentSubject.components.cq.fullMarks})
@@ -4810,6 +4948,20 @@ function ExaminationsTabInner() {
                             {pracActive && (
                               <th className="py-3 px-3 font-semibold text-center">
                                 Practical (Max {currentSubject.components.practical.fullMarks})
+                              </th>
+                            )}
+                            {markEntryHasConversion && (
+                              <th className="py-3 px-3 font-semibold text-center bg-sky-500/10 text-sky-900">
+                                Conv. Sub
+                              </th>
+                            )}
+                            {ctActive && ctConfig && (
+                              <th className="py-3 px-3 font-semibold text-center bg-amber-500/10 text-amber-900">
+                                CT (Max {ctConfig.fullMarks}
+                                {ctConfig.mode === 'subject' && ctConfig.conversionPercent < 100
+                                  ? ` · ${ctConfig.conversionPercent}%`
+                                  : ''}
+                                )
                               </th>
                             )}
                             {activeCustomHeads.map((c) => {
@@ -4889,29 +5041,6 @@ function ExaminationsTabInner() {
                                   </label>
                                 </td>
 
-                                {ctActive && ctConfig && (
-                                  <td className="py-2 px-3 text-center bg-amber-500/5">
-                                    {draft.isAbsent ? (
-                                      <span className="font-bold font-mono text-red-600 text-xs">AB</span>
-                                    ) : (
-                                      <input
-                                        type="number"
-                                        data-mark-cell={`admin-ct-${rowIdx}`}
-                                        disabled={isRosterLocked}
-                                        min={0}
-                                        max={ctConfig.fullMarks}
-                                        placeholder="—"
-                                        value={draft.ct === undefined ? '' : draft.ct}
-                                        onChange={(e) =>
-                                          handleScoreChange(stu.id, 'ct', e.target.value)
-                                        }
-                                        onKeyDown={(e) => handleMarkKeyDown(e, rowIdx, 'ct')}
-                                        className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-amber-300 bg-amber-50/50 text-xs placeholder:text-slate-400"
-                                      />
-                                    )}
-                                  </td>
-                                )}
-
                                 {cqActive && (
                                   <td className="py-2 px-3 text-center">
                                     {draft.isAbsent ? (
@@ -4981,6 +5110,41 @@ function ExaminationsTabInner() {
                                   </td>
                                 )}
 
+                                {markEntryHasConversion && (
+                                  <td className="py-2 px-3 text-center font-mono font-bold text-xs tabular-nums bg-sky-500/5 text-sky-900">
+                                    {draft.isAbsent ? (
+                                      <span className="text-red-600">AB</span>
+                                    ) : isPending ? (
+                                      '—'
+                                    ) : (
+                                      formatCleanMark(evalRes.writtenConvertedSubtotal)
+                                    )}
+                                  </td>
+                                )}
+
+                                {ctActive && ctConfig && (
+                                  <td className="py-2 px-3 text-center bg-amber-500/5">
+                                    {draft.isAbsent ? (
+                                      <span className="font-bold font-mono text-red-600 text-xs">AB</span>
+                                    ) : (
+                                      <input
+                                        type="number"
+                                        data-mark-cell={`admin-ct-${rowIdx}`}
+                                        disabled={isRosterLocked}
+                                        min={0}
+                                        max={ctConfig.fullMarks}
+                                        placeholder="—"
+                                        value={draft.ct === undefined ? '' : draft.ct}
+                                        onChange={(e) =>
+                                          handleScoreChange(stu.id, 'ct', e.target.value)
+                                        }
+                                        onKeyDown={(e) => handleMarkKeyDown(e, rowIdx, 'ct')}
+                                        className="w-16 px-2 py-1.5 text-center font-bold font-mono rounded-lg border border-amber-300 bg-amber-50/50 text-xs placeholder:text-slate-400"
+                                      />
+                                    )}
+                                  </td>
+                                )}
+
                                 {activeCustomHeads.map((c) => (
                                   <td key={c.id} className="py-2 px-3 text-center bg-indigo-500/5">
                                     {draft.isAbsent ? (
@@ -5016,7 +5180,7 @@ function ExaminationsTabInner() {
                                   ) : isPending ? (
                                     <span className="text-on-surface-variant">—</span>
                                   ) : (
-                                    evalRes.total
+                                    formatCleanMark(evalRes.total)
                                   )}
                                 </td>
                                 {isMarkEntryMarksOnly ? (
@@ -5244,6 +5408,31 @@ function ExaminationsTabInner() {
                     )}
                   </div>
                 </div>
+                {effectiveTabClass && effectiveTabClass !== 'ALL' && (
+                  <div>
+                    <label className="block font-semibold text-on-surface-variant mb-1">
+                      Marksheet Conv. Total
+                    </label>
+                    <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold text-on-surface cursor-pointer whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(currentExam.classShowConvertedSubtotal?.[effectiveTabClass])}
+                        onChange={(e) => {
+                          const nextMap = {
+                            ...(currentExam.classShowConvertedSubtotal || {}),
+                            [effectiveTabClass]: e.target.checked,
+                          };
+                          updateExam(currentExam.id, { classShowConvertedSubtotal: nextMap });
+                          showToast(
+                            `Marksheet Converted Subtotal ${e.target.checked ? 'SHOWN' : 'HIDDEN'} for ${effectiveTabClass} in this exam.`
+                          );
+                        }}
+                        className="w-3.5 h-3.5 rounded text-primary-container"
+                      />
+                      <span>Show for {effectiveTabClass}</span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -5702,9 +5891,6 @@ function ExaminationsTabInner() {
                               </>
                             ) : (
                               <>
-                                {sub.hasCt && (
-                                  <th className="py-1 px-1.5 text-center border border-outline-variant/30 font-mono">CT</th>
-                                )}
                                 {sub.hasCq && (
                                   <th className="py-1 px-1.5 text-center border border-outline-variant/30 font-mono">CQ</th>
                                 )}
@@ -5713,6 +5899,14 @@ function ExaminationsTabInner() {
                                 )}
                                 {sub.hasPrac && (
                                   <th className="py-1 px-1.5 text-center border border-outline-variant/30 font-mono">Prac</th>
+                                )}
+                                {sub.hasConvertedSub && (
+                                  <th className="py-1 px-1.5 text-center border border-outline-variant/30 font-mono font-bold bg-sky-50 text-sky-900 whitespace-nowrap">
+                                    Sub ({sub.convLabel})
+                                  </th>
+                                )}
+                                {sub.hasCt && (
+                                  <th className="py-1 px-1.5 text-center border border-outline-variant/30 font-mono bg-amber-50/60">CT</th>
                                 )}
                                 {sub.activeCustom.map((c) => (
                                   <th key={c.id} className="py-1 px-1.5 text-center border border-outline-variant/30 font-mono" title={c.label}>
@@ -5789,12 +5983,12 @@ function ExaminationsTabInner() {
                                         : paper.isAbsent
                                         ? 'AB'
                                         : sc.key === 'ct'
-                                        ? paper.ct ?? '—'
+                                        ? formatCleanMark(paper.ct)
                                         : sc.key === 'cq'
-                                        ? paper.cq
+                                        ? formatCleanMark(paper.cq)
                                         : sc.key === 'mcq'
-                                        ? paper.mcq
-                                        : paper.practical;
+                                        ? formatCleanMark(paper.mcq)
+                                        : formatCleanMark(paper.practical);
                                       return (
                                         <td
                                           key={`${pc.subjectCode}-${sc.key}`}
@@ -5808,7 +6002,7 @@ function ExaminationsTabInner() {
                                     });
                                   })}
                                   <td className="py-2 px-1 text-center font-mono text-[10px] font-bold tabular-nums border border-outline-variant/20 bg-slate-50">
-                                    {stuSub.isAbsent ? <span className="text-red-600">AB</span> : stuSub.total}
+                                    {stuSub.isAbsent ? <span className="text-red-600">AB</span> : formatCleanMark(stuSub.total)}
                                   </td>
                                   {isTabMarksOnly ? (
                                     <td
@@ -5842,9 +6036,6 @@ function ExaminationsTabInner() {
                             if (stuSub.isAbsent) {
                               return (
                                 <React.Fragment key={colSub.code}>
-                                  {colSub.hasCt && (
-                                    <td className="py-2 px-1 text-center font-mono text-[10px] font-bold text-red-600 border border-outline-variant/20">AB</td>
-                                  )}
                                   {colSub.hasCq && (
                                     <td className="py-2 px-1 text-center font-mono text-[10px] font-bold text-red-600 border border-outline-variant/20">AB</td>
                                   )}
@@ -5852,6 +6043,12 @@ function ExaminationsTabInner() {
                                     <td className="py-2 px-1 text-center font-mono text-[10px] font-bold text-red-600 border border-outline-variant/20">AB</td>
                                   )}
                                   {colSub.hasPrac && (
+                                    <td className="py-2 px-1 text-center font-mono text-[10px] font-bold text-red-600 border border-outline-variant/20">AB</td>
+                                  )}
+                                  {colSub.hasConvertedSub && (
+                                    <td className="py-2 px-1 text-center font-mono text-[10px] font-bold text-red-600 border border-outline-variant/20 bg-sky-50/40">AB</td>
+                                  )}
+                                  {colSub.hasCt && (
                                     <td className="py-2 px-1 text-center font-mono text-[10px] font-bold text-red-600 border border-outline-variant/20">AB</td>
                                   )}
                                   {colSub.activeCustom.map((c) => (
@@ -5864,36 +6061,41 @@ function ExaminationsTabInner() {
                             }
                             return (
                               <React.Fragment key={colSub.code}>
-                                {colSub.hasCt && (
-                                  <td className="py-2 px-1 text-center font-mono text-[10px] tabular-nums border border-outline-variant/20">
-                                    {stuSub.ct ?? '—'}
-                                  </td>
-                                )}
                                 {colSub.hasCq && (
                                   <td className="py-2 px-1 text-center font-mono text-[10px] tabular-nums border border-outline-variant/20">
-                                    {stuSub.cq}
+                                    {formatCleanMark(stuSub.cq)}
                                   </td>
                                 )}
                                 {colSub.hasMcq && (
                                   <td className="py-2 px-1 text-center font-mono text-[10px] tabular-nums border border-outline-variant/20">
-                                    {stuSub.mcq}
+                                    {formatCleanMark(stuSub.mcq)}
                                   </td>
                                 )}
                                 {colSub.hasPrac && (
                                   <td className="py-2 px-1 text-center font-mono text-[10px] tabular-nums border border-outline-variant/20">
-                                    {stuSub.practical}
+                                    {formatCleanMark(stuSub.practical)}
+                                  </td>
+                                )}
+                                {colSub.hasConvertedSub && (
+                                  <td className="py-2 px-1 text-center font-mono text-[10px] font-bold tabular-nums border border-outline-variant/20 bg-sky-50/50 text-sky-900">
+                                    {formatCleanMark(stuSub.writtenConvertedSubtotal ?? stuSub.cq + stuSub.mcq + stuSub.practical)}
+                                  </td>
+                                )}
+                                {colSub.hasCt && (
+                                  <td className="py-2 px-1 text-center font-mono text-[10px] tabular-nums border border-outline-variant/20 bg-amber-50/40">
+                                    {formatCleanMark(stuSub.ct)}
                                   </td>
                                 )}
                                 {colSub.activeCustom.map((c) => {
                                   const customMatch = (stuSub.customComponents || []).find((cc) => cc.id === c.id);
                                   return (
                                     <td key={c.id} className="py-2 px-1 text-center font-mono text-[10px] tabular-nums border border-outline-variant/20">
-                                      {customMatch ? customMatch.convertedMarks : '—'}
+                                      {customMatch ? formatCleanMark(customMatch.convertedMarks) : '—'}
                                     </td>
                                   );
                                 })}
                                 <td className="py-2 px-1 text-center font-mono text-[10px] font-bold tabular-nums border border-outline-variant/20 bg-slate-50">
-                                  {stuSub.total}
+                                  {formatCleanMark(stuSub.total)}
                                 </td>
                                 <td
                                   className={`py-2 px-1 text-center font-mono text-[10px] font-bold border border-outline-variant/20 ${
@@ -5992,10 +6194,11 @@ function ExaminationsTabInner() {
                             );
                           }
                           const leadCols =
-                            (colSub.hasCt ? 1 : 0) +
                             (colSub.hasCq ? 1 : 0) +
                             (colSub.hasMcq ? 1 : 0) +
                             (colSub.hasPrac ? 1 : 0) +
+                            (colSub.hasConvertedSub ? 1 : 0) +
+                            (colSub.hasCt ? 1 : 0) +
                             colSub.activeCustom.length;
                           return (
                             <React.Fragment key={colSub.code}>
@@ -6439,6 +6642,122 @@ function ExaminationsTabInner() {
                   </div>
                 );
               })()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PULL FROM ATTENDANCE MODAL */}
+      {pullAttModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-surface-container-lowest border border-outline-variant/30 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-outline-variant/20 bg-surface-container-low/40">
+              <div className="flex items-center gap-2">
+                <CalendarCheck2 className="w-5 h-5 text-sky-700" />
+                <div>
+                  <h3 className="text-sm font-bold text-on-surface">
+                    Pull Attendance Marks
+                  </h3>
+                  <p className="text-[11px] text-on-surface-variant">
+                    {effectiveMarkClass} {effectiveMarkSection && effectiveMarkSection !== 'Common' ? `· Sec ${effectiveMarkSection}` : ''} — {currentSubject?.name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPullAttModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-surface-container cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-on-surface-variant mb-1">
+                  Target Mark Head
+                </label>
+                <select
+                  value={pullAttTargetCustomId}
+                  onChange={(e) => setPullAttTargetCustomId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold"
+                >
+                  {activeCustomHeads.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label} (Max {c.fullMarks})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-on-surface-variant mb-1">
+                    From Date
+                  </label>
+                  <input
+                    type="date"
+                    value={pullAttFromDate}
+                    onChange={(e) => setPullAttFromDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-on-surface-variant mb-1">
+                    To Date
+                  </label>
+                  <input
+                    type="date"
+                    value={pullAttToDate}
+                    onChange={(e) => setPullAttToDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30"
+                  />
+                </div>
+              </div>
+              <div className="space-y-2 rounded-xl bg-sky-50/60 border border-sky-200/80 p-3">
+                <label className="flex items-center gap-2 font-semibold text-sky-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pullAttCountLate}
+                    onChange={(e) => setPullAttCountLate(e.target.checked)}
+                    className="w-4 h-4 rounded text-sky-700"
+                  />
+                  <span>Count Late days as Present</span>
+                </label>
+                <label className="flex items-center gap-2 font-semibold text-sky-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pullAttCountLeave}
+                    onChange={(e) => setPullAttCountLeave(e.target.checked)}
+                    className="w-4 h-4 rounded text-sky-700"
+                  />
+                  <span>Count Approved Leave days as Present</span>
+                </label>
+              </div>
+              <p className="text-[11px] text-on-surface-variant leading-relaxed">
+                This fills <strong>draft marks</strong> from the Daily Attendance register (skipping holidays). Nothing is saved until you review and click <strong>Save Entered Marks</strong>.
+              </p>
+              {pullAttSummary && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold text-[11px]">
+                  {pullAttSummary}
+                </div>
+              )}
+            </div>
+            <div className="px-5 py-3.5 border-t border-outline-variant/20 flex items-center justify-end gap-2 bg-surface-container-low/30">
+              <button
+                type="button"
+                onClick={() => setPullAttModalOpen(false)}
+                className="px-3.5 py-2 rounded-xl bg-surface-container text-on-surface text-xs font-bold hover:bg-surface-container-high cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={pullAttLoading || !pullAttTargetCustomId}
+                onClick={handleRunPullAttendance}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {pullAttLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{pullAttLoading ? 'Calculating...' : 'Calculate & Fill Marks'}</span>
+              </button>
             </div>
           </div>
         </div>

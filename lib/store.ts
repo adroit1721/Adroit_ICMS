@@ -2275,7 +2275,8 @@ const saveExamTabulation = (params: {
   void mutateServer('saveExamTabulation', params);
 };
 
-const saveMarkEntries = (entries: Partial<MarkEntry>[]) => {
+const saveMarkEntries = (entries: Partial<MarkEntry>[], opts?: { ctOnly?: boolean }) => {
+  const ctOnly = Boolean(opts?.ctOnly);
   const updated = [...globalState.markEntries];
   for (const item of entries) {
     if (!item.examId || !item.studentId || !item.subjectId) continue;
@@ -2284,12 +2285,21 @@ const saveMarkEntries = (entries: Partial<MarkEntry>[]) => {
     );
     if (idx >= 0 && updated[idx].isLocked) continue;
 
-    const isAbsent = Boolean(item.isAbsent);
+    const prev = idx >= 0 ? updated[idx] : undefined;
+    const isAbsent = ctOnly ? Boolean(prev?.isAbsent) : Boolean(item.isAbsent);
     const ctMarks = isAbsent ? 0 : (item.ctMarks ?? 0);
-    const cqMarks = isAbsent ? 0 : (item.cqMarks ?? 0);
-    const mcqMarks = isAbsent ? 0 : (item.mcqMarks ?? 0);
-    const practicalMarks = isAbsent ? 0 : (item.practicalMarks ?? 0);
-    const customMarks = isAbsent ? {} : (item.customMarks ?? {});
+    const cqMarks = ctOnly ? (prev?.cqMarks ?? 0) : isAbsent ? 0 : (item.cqMarks ?? 0);
+    const mcqMarks = ctOnly ? (prev?.mcqMarks ?? 0) : isAbsent ? 0 : (item.mcqMarks ?? 0);
+    const practicalMarks = ctOnly
+      ? (prev?.practicalMarks ?? 0)
+      : isAbsent
+      ? 0
+      : (item.practicalMarks ?? 0);
+    const customMarks = ctOnly
+      ? (prev?.customMarks ?? {})
+      : isAbsent
+      ? {}
+      : (item.customMarks ?? {});
     const totalMarks = isAbsent
       ? 0
       : typeof item.totalMarks === 'number'
@@ -2297,7 +2307,7 @@ const saveMarkEntries = (entries: Partial<MarkEntry>[]) => {
       : ctMarks + cqMarks + mcqMarks + practicalMarks;
 
     const resolved: MarkEntry = {
-      id: item.id || `m-${uidSuffix()}`,
+      id: prev?.id || item.id || `m-${uidSuffix()}`,
       examId: item.examId,
       studentId: item.studentId,
       subjectId: item.subjectId,
@@ -2311,13 +2321,13 @@ const saveMarkEntries = (entries: Partial<MarkEntry>[]) => {
       gradePoint: isAbsent ? 0 : (item.gradePoint ?? 0),
       letterGrade: isAbsent ? 'F' : (item.letterGrade ?? 'F'),
       isPassed: isAbsent ? false : (item.isPassed ?? false),
-      isOptionalFourth: item.isOptionalFourth ?? false,
-      isLocked: item.isLocked ?? false,
-      ...(idx >= 0 && updated[idx].isSentToTabulation !== undefined
-        ? { isSentToTabulation: updated[idx].isSentToTabulation }
+      isOptionalFourth: item.isOptionalFourth ?? prev?.isOptionalFourth ?? false,
+      isLocked: item.isLocked ?? prev?.isLocked ?? false,
+      ...(prev?.isSentToTabulation !== undefined
+        ? { isSentToTabulation: prev.isSentToTabulation }
         : {}),
-      ...(idx >= 0 && updated[idx].sentToTabulationAt
-        ? { sentToTabulationAt: updated[idx].sentToTabulationAt }
+      ...(prev?.sentToTabulationAt
+        ? { sentToTabulationAt: prev.sentToTabulationAt }
         : {}),
     };
     if (idx >= 0) updated[idx] = { ...updated[idx], ...resolved };
@@ -2325,7 +2335,7 @@ const saveMarkEntries = (entries: Partial<MarkEntry>[]) => {
   }
   globalState.markEntries = updated;
   notify();
-  void mutateServer('saveMarkEntries', { entries });
+  void mutateServer('saveMarkEntries', ctOnly ? { entries, ctOnly: true } : { entries });
 };
 
 const lockExamRoster = (examId: string, subjectId: string) => {

@@ -660,6 +660,7 @@ export async function POST(req: NextRequest) {
       const examsCol = db.collection<Exam>(COLLECTIONS.EXAMS);
       const studentsCol = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
       const subjectsCol = db.collection<Subject>(COLLECTIONS.SUBJECTS);
+      const classesCol = db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES);
       const teacherDoc =
         isTeacher && session
           ? await db.collection<StoredTeacher>(COLLECTIONS.TEACHERS).findOne({ id: session.userId })
@@ -667,6 +668,7 @@ export async function POST(req: NextRequest) {
       if (isTeacher && !teacherDoc) {
         return NextResponse.json({ error: 'Teacher account not found.' }, { status: 403 });
       }
+      const classDocsCache = isTeacher ? await classesCol.find({}).toArray() : [];
 
       for (const item of entries) {
         if (!item.examId || !item.studentId || !item.subjectId) continue;
@@ -678,11 +680,15 @@ export async function POST(req: NextRequest) {
         ]);
 
         if (!exam || !student || !subject) continue;
-        if (existingMark?.isLocked && !isAdmin) continue;
+        if ((existingMark?.isLocked || exam.status === 'Locked' || exam.status === 'Published') && !isAdmin) continue;
         if (exam.targetClasses?.length && !exam.targetClasses.includes(student.className)) continue;
         if (exam.excludedSubjectIds?.includes(subject.id)) continue;
 
-        // Strictly enforce examiner assignment: Teacher must be explicitly assigned to this subject/class/section/group in the Exam
+        const cleanSubject = stripMongoDoc(subject as unknown as Record<string, unknown>) as unknown as Subject;
+        const ctConfig = resolveSubjectCTConfig(cleanSubject, exam);
+
+        // Strictly enforce examiner assignment OR Class Teacher CT-only permission
+        let isClassTeacherCtOnly = false;
         if (isTeacher && session) {
           const matchingPaperAssignments = (exam.examinerAssignments || []).filter(
             (a) =>
@@ -696,16 +702,33 @@ export async function POST(req: NextRequest) {
           );
 
           if (!isAssignedInExam) {
-            return NextResponse.json(
-              { error: 'You are not assigned as examiner for this subject, class, group, and section.' },
-              { status: 403 }
+            const stuClass = classDocsCache.find(
+              (c) => c.name.trim().toLowerCase() === student.className.trim().toLowerCase()
             );
+            const isClassTeacherForStudent = Boolean(
+              stuClass &&
+                (stuClass.classTeacherMappings || []).some(
+                  (m) =>
+                    m.teacherId === session.userId &&
+                    (m.sectionName === 'Common' || !m.sectionName || m.sectionName === student.sectionName) &&
+                    (!m.group || m.group === 'All' || m.group === 'General' || m.group === student.group)
+                )
+            );
+            const requestedCtOnly = Boolean((item as { ctOnly?: boolean }).ctOnly || payload.ctOnly);
+            if (isClassTeacherForStudent && requestedCtOnly && ctConfig.enabled) {
+              isClassTeacherCtOnly = true;
+            } else {
+              return NextResponse.json(
+                { error: 'You are not assigned as examiner for this subject, class, group, and section.' },
+                { status: 403 }
+              );
+            }
           }
         }
 
-        const cleanSubject = stripMongoDoc(subject as unknown as Record<string, unknown>) as unknown as Subject;
-        const isAbsent = Boolean(item.isAbsent);
-        const ctConfig = resolveSubjectCTConfig(cleanSubject, exam);
+        const isAbsent = isClassTeacherCtOnly
+          ? Boolean(existingMark?.isAbsent)
+          : Boolean(item.isAbsent);
         const cqEnabled = isSubjectComponentEnabled(cleanSubject.components.cq);
         const mcqEnabled = isSubjectComponentEnabled(cleanSubject.components.mcq);
         const pracEnabled = isSubjectComponentEnabled(cleanSubject.components.practical);
@@ -715,24 +738,29 @@ export async function POST(req: NextRequest) {
           isAbsent || !ctConfig.enabled
             ? 0
             : Math.min(ctConfig.fullMarks, Math.max(0, Number(item.ctMarks ?? 0) || 0));
-        const cqMarks =
-          isAbsent || !cqEnabled
-            ? 0
-            : Math.min(cleanSubject.components.cq.fullMarks, Math.max(0, Number(item.cqMarks ?? 0) || 0));
-        const mcqMarks =
-          isAbsent || !mcqEnabled
-            ? 0
-            : Math.min(cleanSubject.components.mcq.fullMarks, Math.max(0, Number(item.mcqMarks ?? 0) || 0));
-        const practicalMarks =
-          isAbsent || !pracEnabled
-            ? 0
-            : Math.min(
-                cleanSubject.components.practical.fullMarks,
-                Math.max(0, Number(item.practicalMarks ?? 0) || 0)
-              );
+        const cqMarks = isClassTeacherCtOnly
+          ? Number(existingMark?.cqMarks ?? 0) || 0
+          : isAbsent || !cqEnabled
+          ? 0
+          : Math.min(cleanSubject.components.cq.fullMarks, Math.max(0, Number(item.cqMarks ?? 0) || 0));
+        const mcqMarks = isClassTeacherCtOnly
+          ? Number(existingMark?.mcqMarks ?? 0) || 0
+          : isAbsent || !mcqEnabled
+          ? 0
+          : Math.min(cleanSubject.components.mcq.fullMarks, Math.max(0, Number(item.mcqMarks ?? 0) || 0));
+        const practicalMarks = isClassTeacherCtOnly
+          ? Number(existingMark?.practicalMarks ?? 0) || 0
+          : isAbsent || !pracEnabled
+          ? 0
+          : Math.min(
+              cleanSubject.components.practical.fullMarks,
+              Math.max(0, Number(item.practicalMarks ?? 0) || 0)
+            );
 
         const customMarks: Record<string, number> = {};
-        if (!isAbsent && activeCustom.length > 0) {
+        if (isClassTeacherCtOnly) {
+          Object.assign(customMarks, existingMark?.customMarks || {});
+        } else if (!isAbsent && activeCustom.length > 0) {
           for (const c of activeCustom) {
             const rawVal = Number(item.customMarks?.[c.id] ?? 0) || 0;
             customMarks[c.id] = Math.min(c.fullMarks, Math.max(0, rawVal));
