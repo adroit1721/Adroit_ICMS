@@ -1941,7 +1941,13 @@ function ExaminationsTabInner() {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Academic Session 2024–2025 • Term 2 Final Examination"
+                  placeholder={`e.g. Academic Session ${
+                    newExamYear ||
+                    new Intl.DateTimeFormat('en-CA', {
+                      timeZone: 'Asia/Dhaka',
+                      year: 'numeric',
+                    }).format(new Date())
+                  } • Term 2 Final Examination`}
                   value={newExamTitle}
                   onChange={(e) => setNewExamTitle(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-sm"

@@ -9,7 +9,7 @@ import {
   verifyPassword,
 } from '@/lib/server/security';
 import { StoredAdminUser, StoredStudent, StoredTeacher } from '@/lib/server/erp-repository';
-import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { checkRateLimitDistributed, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { writeAuditLog } from '@/lib/server/audit-log';
 
 export async function POST(req: NextRequest) {
@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
   if (!session) {
     return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
   }
-  const rl = checkRateLimit(`change-pw:${getClientIp(req)}:${session.userId}`, 8, 15 * 60_000);
+  const rl = await checkRateLimitDistributed(`change-pw:${getClientIp(req)}:${session.userId}`, 8, 15 * 60_000);
   if (!rl.allowed) {
     return rateLimitResponse(rl.retryAfterSeconds);
   }

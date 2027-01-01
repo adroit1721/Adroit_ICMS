@@ -1532,6 +1532,7 @@ export interface StudentInvoice {
   transactionId?: string;
   paymentDate?: string;
   smsNotifiedAt?: string;
+  invoiceDedupKey?: string;
 }
 
 export interface MfsGatewayConfig {

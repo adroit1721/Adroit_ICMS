@@ -31,6 +31,7 @@ import {
 import { COLLECTIONS, bumpSyncVersion, getSyncMeta, isMongoConfigured } from './mongodb';
 import { decryptAdminPin, isAdminSession, VerifiedSession } from './security';
 import { isCloudinaryConfigured, destroyManyCloudinaryAssets, collectStudentMediaEntries, collectTeacherMediaEntries, collectExamMediaIds, collectCmsMediaIds, collectNoticeMediaEntries } from './cloudinary';
+import { sanitizeMfsConfigForScope, sanitizeSmsConfigForScope } from './config-sanitizer';
 
 export interface StoredAdminUser extends AdminUserAccount {
   passwordHash?: string;
@@ -478,8 +479,8 @@ export async function buildBootstrapPayload(db: Db, session: VerifiedSession | n
       exams,
       markEntries,
       invoices,
-      mfsConfig: settings.mfsConfig,
-      smsConfig: settings.smsConfig,
+      mfsConfig: sanitizeMfsConfigForScope(settings.mfsConfig, adminAuth),
+      smsConfig: sanitizeSmsConfigForScope(settings.smsConfig, adminAuth),
       smsLogs,
       adminUsers,
       publishedResults,

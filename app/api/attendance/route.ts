@@ -22,7 +22,7 @@ import {
   getSessionFromRequest,
   hasAdminRole,
 } from '@/lib/server/security';
-import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { checkRateLimitDistributed, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { sendSmsBatch } from '@/lib/server/sms-gateway';
 import { writeAuditLog } from '@/lib/server/audit-log';
 import {
@@ -146,7 +146,7 @@ export async function GET(req: NextRequest) {
     }
 
     const ip = getClientIp(req);
-    const rl = checkRateLimit(`attendance-get:${session.userId}:${ip}`, 120, 60_000);
+    const rl = await checkRateLimitDistributed(`attendance-get:${session.userId}:${ip}`, 120, 60_000);
     if (!rl.allowed) {
       return rateLimitResponse(rl.retryAfterSeconds, 'Too many attendance requests.');
     }
@@ -707,7 +707,7 @@ export async function POST(req: NextRequest) {
     }
 
     const ip = getClientIp(req);
-    const rl = checkRateLimit(`attendance-post:${session.userId}:${ip}`, 40, 60_000);
+    const rl = await checkRateLimitDistributed(`attendance-post:${session.userId}:${ip}`, 40, 60_000);
     if (!rl.allowed) {
       return rateLimitResponse(rl.retryAfterSeconds, 'Too many attendance saves.');
     }

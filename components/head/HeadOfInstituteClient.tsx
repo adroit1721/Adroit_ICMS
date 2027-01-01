@@ -530,7 +530,7 @@ export default function HeadOfInstituteClient({
             { id: 'finance' as const, label: 'Finance Summary', icon: Wallet },
             {
               id: 'approvals' as const,
-              label: `Approvals (${data?.pendingLeaves.length ?? 0})`,
+              label: `Approvals (${data?.metrics.approvalsCount ?? 0})`,
               icon: FileText,
             },
             { id: 'broadcast' as const, label: 'Broadcast & Audit', icon: Megaphone },
@@ -837,6 +837,50 @@ export default function HeadOfInstituteClient({
                           Reject
                         </button>
                       </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+            <div className="p-6 rounded-2xl bg-white border border-outline-variant/20 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-on-surface">
+                  Pending Admissions ({data.pendingAdmissions.length})
+                </h3>
+                {actor?.actorType === 'admin' && (
+                  <Link
+                    href="/custom/admin"
+                    className="text-xs font-bold text-primary hover:underline"
+                  >
+                    Open Admissions Desk
+                  </Link>
+                )}
+              </div>
+              <div className="space-y-2.5">
+                {data.pendingAdmissions.length === 0 ? (
+                  <p className="text-xs text-on-surface-variant">
+                    No pending admission applications right now.
+                  </p>
+                ) : (
+                  data.pendingAdmissions.map((adm) => (
+                    <div
+                      key={adm.id}
+                      className="p-4 rounded-xl bg-surface-container-low border border-outline-variant/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-xs text-on-surface">{adm.fullName}</span>
+                          <span className="px-2 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-bold">
+                            {adm.targetClass}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-on-surface-variant mt-1">
+                          Applied: {adm.submittedAt || '—'}
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded bg-amber-100 text-amber-900 text-[10px] font-bold shrink-0 self-start sm:self-center">
+                        {adm.status}
+                      </span>
                     </div>
                   ))
                 )}

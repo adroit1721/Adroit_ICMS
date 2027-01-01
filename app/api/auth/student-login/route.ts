@@ -9,7 +9,7 @@ import {
   verifyPassword,
 } from '@/lib/server/security';
 import { StoredStudent } from '@/lib/server/erp-repository';
-import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { checkRateLimitDistributed, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { writeAuditLog } from '@/lib/server/audit-log';
 import { AcademicClass } from '@/lib/types';
 
@@ -85,7 +85,7 @@ export async function POST(req: NextRequest) {
         : NaN;
 
     const clientIp = getClientIp(req);
-    const ipLimit = checkRateLimit(`student-login-ip:${clientIp}`, 25, 15 * 60_000);
+    const ipLimit = await checkRateLimitDistributed(`student-login-ip:${clientIp}`, 25, 15 * 60_000);
     if (!ipLimit.allowed) {
       return rateLimitResponse(
         ipLimit.retryAfterSeconds,
@@ -93,7 +93,7 @@ export async function POST(req: NextRequest) {
       );
     }
     const acctKey = `${clientIp}:${(studentIdInput || `${classInput}-${sectionInput}-${numericRoll}`).toLowerCase()}`;
-    const acctLimit = checkRateLimit(`student-login:${acctKey}`, 10, 15 * 60_000);
+    const acctLimit = await checkRateLimitDistributed(`student-login:${acctKey}`, 10, 15 * 60_000);
     if (!acctLimit.allowed) {
       return rateLimitResponse(
         acctLimit.retryAfterSeconds,

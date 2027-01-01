@@ -37,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { useERPStore } from '@/lib/store';
+import { fetchPaginatedAdmissions, PaginatedResult } from '@/lib/api/domain-client';
 import {
   formatGroupSectionDisplay,
   getAvailableAdmissionSessions,
@@ -132,6 +133,7 @@ export default function AdmissionsTab() {
 function AdmissionsTabInner() {
   const {
     state,
+    dbStatus,
     refreshFromServer,
     updateAdmissionStatus,
     updateAdmissionApplication,
@@ -165,6 +167,12 @@ function AdmissionsTabInner() {
   const [admissionFilter, setAdmissionFilter] = useState<
     'all' | 'Approved' | 'Under Review' | 'Pending' | 'Admitted'
   >('all');
+  const [queuePage, setQueuePage] = useState(1);
+  const QUEUE_PER_PAGE = 25;
+  const [debouncedQueueSearch, setDebouncedQueueSearch] = useState('');
+  const [queuePagedData, setQueuePagedData] =
+    useState<PaginatedResult<AdmissionApplication> | null>(null);
+  const [queueLoading, setQueueLoading] = useState(false);
   const [reAdmissionFilter, setReAdmissionFilter] = useState<
     'all' | 'Pending Re-admission' | 'Submitted' | 'Completed'
   >('all');
@@ -477,6 +485,46 @@ function AdmissionsTabInner() {
     (a) => a.paymentSummary?.paymentStatus === 'Pending Verification'
   ).length;
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQueueSearch(queueSearch.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [queueSearch]);
+
+  useEffect(() => {
+    if (subTab !== 'queue') return;
+    const ac = new AbortController();
+    setQueueLoading(true);
+    fetchPaginatedAdmissions(
+      {
+        page: queuePage,
+        limit: QUEUE_PER_PAGE,
+        status: admissionFilter !== 'all' ? admissionFilter : undefined,
+        year: queueYearFilter !== 'ALL' ? queueYearFilter : undefined,
+        q: debouncedQueueSearch || undefined,
+      },
+      ac.signal
+    )
+      .then((res) => {
+        setQueuePagedData(res);
+      })
+      .catch(() => {
+        // Ignore aborts; falls back cleanly to in-memory filtered list
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setQueueLoading(false);
+      });
+    return () => ac.abort();
+  }, [
+    subTab,
+    queuePage,
+    admissionFilter,
+    queueYearFilter,
+    debouncedQueueSearch,
+    dbStatus.syncVersion,
+  ]);
+
   const newAdmissions = useMemo(() => {
     const q = queueSearch.trim().toLowerCase();
     return admissions.filter((a) => {
@@ -493,6 +541,15 @@ function AdmissionsTabInner() {
       );
     });
   }, [admissions, admissionFilter, queueYearFilter, queueSearch]);
+
+  const totalQueueCount = queuePagedData ? queuePagedData.total : newAdmissions.length;
+  const totalQueuePages = queuePagedData
+    ? queuePagedData.totalPages
+    : Math.max(1, Math.ceil(newAdmissions.length / QUEUE_PER_PAGE));
+  const safeQueuePage = Math.min(queuePage, totalQueuePages);
+  const displayedQueueAdmissions = queuePagedData
+    ? queuePagedData.items
+    : newAdmissions.slice((safeQueuePage - 1) * QUEUE_PER_PAGE, safeQueuePage * QUEUE_PER_PAGE);
 
   const findAppAndInvoiceForStudent = (stu: Student) => {
     const app =
@@ -1405,14 +1462,20 @@ function AdmissionsTabInner() {
                   type="text"
                   placeholder="Search name, code, TrxID..."
                   value={queueSearch}
-                  onChange={(e) => setQueueSearch(e.target.value)}
+                  onChange={(e) => {
+                    setQueueSearch(e.target.value);
+                    setQueuePage(1);
+                  }}
                   className="pl-8 pr-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs w-48"
                 />
               </div>
 
               <select
                 value={queueYearFilter}
-                onChange={(e) => setQueueYearFilter(e.target.value)}
+                onChange={(e) => {
+                  setQueueYearFilter(e.target.value);
+                  setQueuePage(1);
+                }}
                 className="px-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-bold text-on-surface"
               >
                 <option value="ALL">All Intake Years</option>
@@ -1425,11 +1488,12 @@ function AdmissionsTabInner() {
 
               <select
                 value={admissionFilter}
-                onChange={(e) =>
+                onChange={(e) => {
                   setAdmissionFilter(
                     e.target.value as 'all' | 'Approved' | 'Under Review' | 'Pending' | 'Admitted'
-                  )
-                }
+                  );
+                  setQueuePage(1);
+                }}
                 className="px-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-bold text-on-surface"
               >
                 <option value="all">All Statuses</option>
@@ -1455,7 +1519,7 @@ function AdmissionsTabInner() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-outline-variant/15 text-on-surface">
-                  {newAdmissions.map((app) => {
+                  {displayedQueueAdmissions.map((app) => {
                     const matchedInv = findInvoiceForApp(app);
                     const feeAmt =
                       matchedInv?.totalPayable ?? app.paymentSummary?.feeAmount ?? 0;
@@ -1678,6 +1742,39 @@ function AdmissionsTabInner() {
                 </tbody>
               </table>
             </div>
+            {(totalQueueCount > QUEUE_PER_PAGE || queueLoading) && (
+              <div className="flex items-center justify-between px-4 py-3 border-t border-outline-variant/20 bg-surface-container-low/50 text-xs text-on-surface-variant">
+                <span>
+                  {queueLoading
+                    ? 'Loading applications from server...'
+                    : `Showing ${totalQueueCount === 0 ? 0 : (safeQueuePage - 1) * QUEUE_PER_PAGE + 1}–${Math.min(
+                        safeQueuePage * QUEUE_PER_PAGE,
+                        totalQueueCount
+                      )} of ${totalQueueCount} applications`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safeQueuePage <= 1 || queueLoading}
+                    onClick={() => setQueuePage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1 rounded-lg border border-outline-variant/40 bg-white text-on-surface font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Previous
+                  </button>
+                  <span className="font-mono font-semibold text-on-surface">
+                    {safeQueuePage} / {totalQueuePages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeQueuePage >= totalQueuePages || queueLoading}
+                    onClick={() => setQueuePage((p) => Math.min(totalQueuePages, p + 1))}
+                    className="px-3 py-1 rounded-lg border border-outline-variant/40 bg-white text-on-surface font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -17,7 +17,7 @@ import {
   getSessionFromRequest,
   hasAdminRole,
 } from '@/lib/server/security';
-import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { checkRateLimitDistributed, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { sendSmsBatch } from '@/lib/server/sms-gateway';
 import { writeAuditLog } from '@/lib/server/audit-log';
 import {
@@ -55,7 +55,7 @@ export async function GET(req: NextRequest) {
     }
 
     const ip = getClientIp(req);
-    const rl = checkRateLimit(`attendance-alerts:${session.userId}:${ip}`, 60, 60_000);
+    const rl = await checkRateLimitDistributed(`attendance-alerts:${session.userId}:${ip}`, 60, 60_000);
     if (!rl.allowed) {
       return rateLimitResponse(rl.retryAfterSeconds, 'Too many alert requests.');
     }
@@ -284,7 +284,7 @@ export async function POST(req: NextRequest) {
     }
 
     const ip = getClientIp(req);
-    const rl = checkRateLimit(`attendance-alert-sms:${session.userId}:${ip}`, 15, 60_000);
+    const rl = await checkRateLimitDistributed(`attendance-alert-sms:${session.userId}:${ip}`, 15, 60_000);
     if (!rl.allowed) {
       return rateLimitResponse(rl.retryAfterSeconds, 'SMS rate limit reached. Please wait.');
     }

@@ -72,6 +72,19 @@ function inferNctbTierForClass(className: string): NctbPresetTierId {
   return 'primary';
 }
 
+const TODAY_ISO_BD = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Dhaka',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+}).format(new Date());
+const CURRENT_YEAR_NUM_BD = Number(TODAY_ISO_BD.slice(0, 4));
+const CURRENT_YEAR_BD = String(CURRENT_YEAR_NUM_BD);
+const NEXT_YEAR_BD = String(CURRENT_YEAR_NUM_BD + 1);
+const PREV_YEAR_BD = String(CURRENT_YEAR_NUM_BD - 1);
+const HSC_YEAR1_SESSION_BD = `${CURRENT_YEAR_BD}–${NEXT_YEAR_BD}`;
+const HSC_YEAR2_SESSION_BD = `${PREV_YEAR_BD}–${CURRENT_YEAR_BD}`;
+
 const QUICK_START_PRESETS: Array<{
   label: string;
   classes: Array<Omit<AcademicClass, 'id'>>;
@@ -82,7 +95,7 @@ const QUICK_START_PRESETS: Array<{
       name: `Class ${n}`,
       order: n,
       cycleType: 'Academic Year',
-      activeCycle: '2025',
+      activeCycle: CURRENT_YEAR_BD,
       hasSections: false,
       hasGroups: false,
       shifts: ['Morning'],
@@ -96,7 +109,7 @@ const QUICK_START_PRESETS: Array<{
       name: `Class ${n}`,
       order: n,
       cycleType: 'Academic Year',
-      activeCycle: '2025',
+      activeCycle: CURRENT_YEAR_BD,
       hasSections: true,
       hasGroups: false,
       shifts: ['Morning', 'Day'],
@@ -110,7 +123,7 @@ const QUICK_START_PRESETS: Array<{
       name: `Class ${n}`,
       order: n,
       cycleType: 'Academic Year',
-      activeCycle: '2025',
+      activeCycle: CURRENT_YEAR_BD,
       hasSections: true,
       hasGroups: true,
       shifts: ['Morning', 'Day'],
@@ -124,7 +137,7 @@ const QUICK_START_PRESETS: Array<{
       name: `Class ${n}`,
       order: n,
       cycleType: 'Academic Session',
-      activeCycle: n === 11 ? '2025–2026' : '2024–2025',
+      activeCycle: n === 11 ? HSC_YEAR1_SESSION_BD : HSC_YEAR2_SESSION_BD,
       hasSections: true,
       hasGroups: true,
       shifts: ['Morning', 'Day'],
@@ -403,9 +416,11 @@ function AcademicsSetupTabInner() {
   // --- SUB-TAB 2: CLASS MODAL STATE ---
   const [editingClass, setEditingClass] = useState<AcademicClass | null>(null);
   const [newSessionYear, setNewSessionYear] = useState('');
-  const [cloneFromYear, setCloneFromYear] = useState(instituteRules.activeAcademicYear || '2026');
+  const [cloneFromYear, setCloneFromYear] = useState(
+    instituteRules.activeAcademicYear || CURRENT_YEAR_BD
+  );
   const [cloneToYear, setCloneToYear] = useState(
-    String(parseInt(instituteRules.activeAcademicYear || '2026', 10) + 1)
+    String(parseInt(instituteRules.activeAcademicYear || CURRENT_YEAR_BD, 10) + 1)
   );
   const [cloneSeatLimit, setCloneSeatLimit] = useState('');
   const [isCloning, setIsCloning] = useState(false);
@@ -414,7 +429,9 @@ function AcademicsSetupTabInner() {
   const [clsName, setClsName] = useState('');
   const [clsOrder, setClsOrder] = useState(1);
   const [clsCycleType, setClsCycleType] = useState<ClassCycleType>('Academic Year');
-  const [clsActiveCycle, setClsActiveCycle] = useState(instituteRules.activeAcademicYear || '2025');
+  const [clsActiveCycle, setClsActiveCycle] = useState(
+    instituteRules.activeAcademicYear || CURRENT_YEAR_BD
+  );
   const [clsHasSections, setClsHasSections] = useState(true);
   const [clsHasGroups, setClsHasGroups] = useState(true);
   const [clsSectionMode, setClsSectionMode] = useState<ClassSectionMode>('shared');
@@ -447,7 +464,7 @@ function AcademicsSetupTabInner() {
     const defaultSessionCycle =
       setupSessionFilter !== 'ACTIVE' && setupSessionFilter !== 'ALL'
         ? setupSessionFilter
-        : instituteRules.activeAcademicYear || '2025';
+        : instituteRules.activeAcademicYear || CURRENT_YEAR_BD;
     setEditingClass(null);
     setClsName('');
     setClsOrder(dedupedClasses.length + 1);
@@ -480,9 +497,11 @@ function AcademicsSetupTabInner() {
       c.activeCycle ||
         (inferredType === 'Academic Session'
           ? isHscYear2ClassName(c.name)
-            ? instituteRules.hscYear2Session || '2024–2025'
-            : instituteRules.hscYear1Session || instituteRules.activeCollegeSession || '2025–2026'
-          : instituteRules.activeAcademicYear || '2025')
+            ? instituteRules.hscYear2Session || HSC_YEAR2_SESSION_BD
+            : instituteRules.hscYear1Session ||
+              instituteRules.activeCollegeSession ||
+              HSC_YEAR1_SESSION_BD
+          : instituteRules.activeAcademicYear || CURRENT_YEAR_BD)
     );
     const hasSec = c.hasSections ?? !(c.sections.length === 1 && c.sections[0] === 'Common');
     const hasGrp =
@@ -1287,14 +1306,14 @@ function AcademicsSetupTabInner() {
   const [calendarView, setCalendarView] = useState<'list' | 'month'>('list');
   const [calendarCategoryFilter, setCalendarCategoryFilter] = useState<'ALL' | AcademicEventCategory>('ALL');
   const [calendarMonthIdx, setCalendarMonthIdx] = useState(0); // 0..11 within year
-  const [calendarYear, setCalendarYear] = useState(2025);
+  const [calendarYear, setCalendarYear] = useState(CURRENT_YEAR_NUM_BD);
   const [showEventModal, setShowEventModal] = useState(false);
   const [editingEvent, setEditingEvent] = useState<AcademicEvent | null>(null);
 
   const [evtTitle, setEvtTitle] = useState('');
   const [evtCategory, setEvtCategory] = useState<AcademicEventCategory>('Important Event');
-  const [evtStartDate, setEvtStartDate] = useState('2025-03-15');
-  const [evtEndDate, setEvtEndDate] = useState('2025-03-15');
+  const [evtStartDate, setEvtStartDate] = useState(TODAY_ISO_BD);
+  const [evtEndDate, setEvtEndDate] = useState(TODAY_ISO_BD);
   const [evtTime, setEvtTime] = useState('09:00 - 15:00');
   const [evtLocation, setEvtLocation] = useState('Main Campus');
   const [evtVisibility, setEvtVisibility] = useState<'Public & Portals' | 'Portals Only' | 'Admin Only'>(
@@ -1326,8 +1345,8 @@ function AcademicsSetupTabInner() {
     setEditingEvent(null);
     setEvtTitle('');
     setEvtCategory('Important Event');
-    setEvtStartDate(prefillDate || '2025-03-15');
-    setEvtEndDate(prefillDate || '2025-03-15');
+    setEvtStartDate(prefillDate || TODAY_ISO_BD);
+    setEvtEndDate(prefillDate || TODAY_ISO_BD);
     setEvtTime('09:00 - 14:00');
     setEvtLocation('Main Campus');
     setEvtVisibility('Public & Portals');
@@ -1349,8 +1368,8 @@ function AcademicsSetupTabInner() {
           ? 'Class Days'
           : 'Important Event')
     );
-    setEvtStartDate(evt.startDate || '2025-03-15');
-    setEvtEndDate(evt.endDate || evt.startDate || '2025-03-15');
+    setEvtStartDate(evt.startDate || TODAY_ISO_BD);
+    setEvtEndDate(evt.endDate || evt.startDate || TODAY_ISO_BD);
     setEvtTime(evt.time);
     setEvtLocation(evt.location);
     setEvtVisibility(evt.visibility || 'Public & Portals');
@@ -1573,11 +1592,13 @@ function AcademicsSetupTabInner() {
             <button
               type="button"
               onClick={() => {
-                setCloneFromYear(instituteRules.activeAcademicYear || allClassCycles[0] || '2026');
+                setCloneFromYear(
+                  instituteRules.activeAcademicYear || allClassCycles[0] || CURRENT_YEAR_BD
+                );
                 const target =
                   setupSessionFilter !== 'ACTIVE' && setupSessionFilter !== 'ALL'
                     ? setupSessionFilter
-                    : String(parseInt(instituteRules.activeAcademicYear || '2026', 10) + 1);
+                    : String(parseInt(instituteRules.activeAcademicYear || CURRENT_YEAR_BD, 10) + 1);
                 setCloneToYear(target);
                 setShowSessionCloneModal(true);
               }}
@@ -1631,7 +1652,7 @@ function AcademicsSetupTabInner() {
               <button
                 type="button"
                 onClick={() => {
-                  setCloneFromYear(instituteRules.activeAcademicYear || '2026');
+                  setCloneFromYear(instituteRules.activeAcademicYear || CURRENT_YEAR_BD);
                   if (setupSessionFilter !== 'ACTIVE' && setupSessionFilter !== 'ALL') {
                     setCloneToYear(setupSessionFilter);
                   }
@@ -3533,7 +3554,7 @@ function AcademicsSetupTabInner() {
                         onChange={(e) =>
                           setRulesDraft({ ...rulesDraft, activeAcademicYear: e.target.value })
                         }
-                        placeholder="e.g. 2025"
+                        placeholder={`e.g. ${CURRENT_YEAR_BD}`}
                         className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono font-bold text-sm"
                       />
                       <button
@@ -3695,8 +3716,11 @@ function AcademicsSetupTabInner() {
                       <button
                         type="button"
                         onClick={() => {
-                          const y1 = rulesDraft.hscYear1Session || rulesDraft.activeCollegeSession || '2025–2026';
-                          const y2 = rulesDraft.hscYear2Session || '2024–2025';
+                          const y1 =
+                            rulesDraft.hscYear1Session ||
+                            rulesDraft.activeCollegeSession ||
+                            HSC_YEAR1_SESSION_BD;
+                          const y2 = rulesDraft.hscYear2Session || HSC_YEAR2_SESSION_BD;
                           syncCollegeSessionsToClasses(y1, y2);
                           showToast(`Synced Class 11 (${y1}) and Class 12 (${y2}) HSC sessions.`);
                         }}
@@ -3720,7 +3744,7 @@ function AcademicsSetupTabInner() {
                               activeCollegeSession: e.target.value,
                             })
                           }
-                          placeholder="e.g. 2025–2026"
+                          placeholder={`e.g. ${HSC_YEAR1_SESSION_BD}`}
                           className="w-full px-3 py-2 rounded-xl bg-white border border-outline-variant/30 font-mono font-bold text-sm"
                         />
                       </div>
@@ -3730,14 +3754,14 @@ function AcademicsSetupTabInner() {
                         </label>
                         <input
                           type="text"
-                          value={rulesDraft.hscYear2Session ?? '2024–2025'}
+                          value={rulesDraft.hscYear2Session ?? HSC_YEAR2_SESSION_BD}
                           onChange={(e) =>
                             setRulesDraft({
                               ...rulesDraft,
                               hscYear2Session: e.target.value,
                             })
                           }
-                          placeholder="e.g. 2024–2025"
+                          placeholder={`e.g. ${HSC_YEAR2_SESSION_BD}`}
                           className="w-full px-3 py-2 rounded-xl bg-white border border-outline-variant/30 font-mono font-bold text-sm"
                         />
                       </div>
@@ -4428,8 +4452,8 @@ function AcademicsSetupTabInner() {
                         setClsCycleType(nextType);
                         setClsActiveCycle(
                           nextType === 'Academic Session'
-                            ? instituteRules.activeCollegeSession || '2025–2026'
-                            : instituteRules.activeAcademicYear || '2025'
+                            ? instituteRules.activeCollegeSession || HSC_YEAR1_SESSION_BD
+                            : instituteRules.activeAcademicYear || CURRENT_YEAR_BD
                         );
                       }}
                       className="w-full px-3 py-2 rounded-lg bg-white border border-outline-variant/30 text-xs font-semibold"
@@ -4448,14 +4472,16 @@ function AcademicsSetupTabInner() {
                       value={clsActiveCycle}
                       onChange={(e) => setClsActiveCycle(e.target.value)}
                       placeholder={
-                        clsCycleType === 'Academic Session' ? 'e.g. 2025–2026' : 'e.g. 2025'
+                        clsCycleType === 'Academic Session'
+                          ? `e.g. ${HSC_YEAR1_SESSION_BD}`
+                          : `e.g. ${CURRENT_YEAR_BD}`
                       }
                       className="w-full px-3 py-2 rounded-lg bg-white border border-outline-variant/30 text-xs font-mono font-bold"
                     />
                   </div>
                 </div>
                 <p className="text-[11px] text-on-surface-variant">
-                  Classes 1–10 typically follow a calendar Academic Year (2025), while Class 11 &amp; Class 12 track two-year HSC Academic Sessions independently (e.g. 2025–2026 and 2024–2025). Tuition &amp; fee rules are managed separately in Billing.
+                  Classes 1–10 typically follow a calendar Academic Year ({CURRENT_YEAR_BD}), while Class 11 &amp; Class 12 track two-year HSC Academic Sessions independently (e.g. {HSC_YEAR1_SESSION_BD} and {HSC_YEAR2_SESSION_BD}). Tuition &amp; fee rules are managed separately in Billing.
                 </p>
               </div>
 
@@ -5646,7 +5672,7 @@ function AcademicsSetupTabInner() {
                   type="text"
                   value={cloneFromYear}
                   onChange={(e) => setCloneFromYear(e.target.value)}
-                  placeholder="e.g. 2026"
+                  placeholder={`e.g. ${CURRENT_YEAR_BD}`}
                   className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono font-bold"
                 />
               </div>

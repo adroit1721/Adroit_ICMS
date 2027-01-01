@@ -105,20 +105,58 @@ function unsetByPath(obj: Doc, dotPath: string): void {
 
 function matchesFilter(doc: Doc, filter: Doc = {}): boolean {
   for (const [key, cond] of Object.entries(filter)) {
+    if (key === '$or' && Array.isArray(cond)) {
+      if (!cond.some((branch) => branch && typeof branch === 'object' && matchesFilter(doc, branch as Doc))) {
+        return false;
+      }
+      continue;
+    }
+    if (key === '$and' && Array.isArray(cond)) {
+      if (!cond.every((branch) => branch && typeof branch === 'object' && matchesFilter(doc, branch as Doc))) {
+        return false;
+      }
+      continue;
+    }
     const docVal = getByPath(doc, key);
-    if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
+    if (cond && typeof cond === 'object' && !Array.isArray(cond) && !(cond instanceof Date)) {
       const condObj = cond as Doc;
+      let handledOperator = false;
       if ('$in' in condObj && Array.isArray(condObj.$in)) {
         if (!condObj.$in.includes(docVal)) return false;
-        continue;
+        handledOperator = true;
+      }
+      if ('$nin' in condObj && Array.isArray(condObj.$nin)) {
+        if (condObj.$nin.includes(docVal)) return false;
+        handledOperator = true;
+      }
+      if ('$ne' in condObj) {
+        if (docVal === condObj.$ne) return false;
+        handledOperator = true;
+      }
+      if ('$gt' in condObj) {
+        if (docVal === undefined || docVal === null || !((docVal as number | string) > (condObj.$gt as number | string))) return false;
+        handledOperator = true;
+      }
+      if ('$gte' in condObj) {
+        if (docVal === undefined || docVal === null || !((docVal as number | string) >= (condObj.$gte as number | string))) return false;
+        handledOperator = true;
+      }
+      if ('$lt' in condObj) {
+        if (docVal === undefined || docVal === null || !((docVal as number | string) < (condObj.$lt as number | string))) return false;
+        handledOperator = true;
+      }
+      if ('$lte' in condObj) {
+        if (docVal === undefined || docVal === null || !((docVal as number | string) <= (condObj.$lte as number | string))) return false;
+        handledOperator = true;
       }
       if ('$regex' in condObj) {
         const pattern = String(condObj.$regex || '');
         const flags = typeof condObj.$options === 'string' ? condObj.$options : '';
         const regex = new RegExp(pattern, flags);
         if (!regex.test(String(docVal ?? ''))) return false;
-        continue;
+        handledOperator = true;
       }
+      if (handledOperator) continue;
     }
     if (docVal !== cond) return false;
   }
@@ -171,6 +209,8 @@ function applyUpdateOps(target: Doc, update: Doc, isInsert: boolean): Doc {
 class LocalCursor {
   private docs: Doc[];
   private sortSpec: Record<string, 1 | -1> | null = null;
+  private skipCount = 0;
+  private limitCount: number | null = null;
 
   constructor(docs: Doc[]) {
     this.docs = docs;
@@ -181,24 +221,41 @@ class LocalCursor {
     return this;
   }
 
+  skip(n: number): this {
+    this.skipCount = Math.max(0, Math.floor(n || 0));
+    return this;
+  }
+
+  limit(n: number): this {
+    this.limitCount = Math.max(0, Math.floor(n || 0));
+    return this;
+  }
+
   async toArray(): Promise<Doc[]> {
-    const copy = this.docs.map((d) => cloneDoc(d));
-    if (!this.sortSpec) return copy;
-    const entries = Object.entries(this.sortSpec);
-    copy.sort((a, b) => {
-      for (const [field, dir] of entries) {
-        const av = getByPath(a, field);
-        const bv = getByPath(b, field);
-        if (av === bv) continue;
-        if (av === undefined || av === null) return 1;
-        if (bv === undefined || bv === null) return -1;
-        if (typeof av === 'number' && typeof bv === 'number') {
-          return (av - bv) * dir;
+    let copy = this.docs.map((d) => cloneDoc(d));
+    if (this.sortSpec) {
+      const entries = Object.entries(this.sortSpec);
+      copy.sort((a, b) => {
+        for (const [field, dir] of entries) {
+          const av = getByPath(a, field);
+          const bv = getByPath(b, field);
+          if (av === bv) continue;
+          if (av === undefined || av === null) return 1;
+          if (bv === undefined || bv === null) return -1;
+          if (typeof av === 'number' && typeof bv === 'number') {
+            return (av - bv) * dir;
+          }
+          return String(av).localeCompare(String(bv)) * dir;
         }
-        return String(av).localeCompare(String(bv)) * dir;
-      }
-      return 0;
-    });
+        return 0;
+      });
+    }
+    if (this.skipCount > 0) {
+      copy = copy.slice(this.skipCount);
+    }
+    if (this.limitCount !== null && this.limitCount > 0) {
+      copy = copy.slice(0, this.limitCount);
+    }
     return copy;
   }
 }

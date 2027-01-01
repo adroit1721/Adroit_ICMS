@@ -7,7 +7,7 @@ import {
   hasAdminRole,
   sanitizeMongoInput,
 } from '@/lib/server/security';
-import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { checkRateLimitDistributed, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { writeAuditLog } from '@/lib/server/audit-log';
 import {
   getServerMfsCapabilities,
@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Untrusted request origin' }, { status: 403 });
   }
 
-  const rl = checkRateLimit(`mfs-api:${getClientIp(req)}`, 25, 10 * 60_000);
+  const rl = await checkRateLimitDistributed(`mfs-api:${getClientIp(req)}`, 25, 10 * 60_000);
   if (!rl.allowed) {
     return rateLimitResponse(rl.retryAfterSeconds);
   }

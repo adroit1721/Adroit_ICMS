@@ -160,10 +160,46 @@ const INITIAL_DB_STATUS: DbStatusState = {
   lastUpdatedAt: '',
 };
 
+export interface ShellCounts {
+  activeStudents: number;
+  totalTeachers: number;
+  publishedNotices: number;
+  pendingAdmissions: number;
+  pendingLeaveRequests: number;
+}
+
+const DEFAULT_SHELL_COUNTS: ShellCounts = {
+  activeStudents: 0,
+  totalTeachers: 0,
+  publishedNotices: 0,
+  pendingAdmissions: 0,
+  pendingLeaveRequests: 0,
+};
+
+const SHELL_ONLY_PREFIXES = [
+  '/custom/admin/login',
+  '/teacher/login',
+  '/student/login',
+  '/head-of-institute',
+  '/principal',
+  '/admissions/track',
+  '/notices/verify',
+] as const;
+
+function isShellOnlyPathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname || '/';
+  return SHELL_ONLY_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+}
+
 let globalState: AppState = SERVER_SNAPSHOT;
 let globalDbStatus: DbStatusState = INITIAL_DB_STATUS;
 let globalSession: VerifiedClientSession | null = null;
+let globalShellCounts: ShellCounts = DEFAULT_SHELL_COUNTS;
 let hasHydratedFromServer = false;
+let hasHydratedShell = false;
+let hasLoadedFullState = false;
+let inFlightShell: Promise<void> | null = null;
 let inFlightBootstrap: Promise<void> | null = null;
 let pendingMutationCount = 0;
 let mutationQueue: Promise<unknown> = Promise.resolve();
@@ -233,6 +269,14 @@ function getServerSnapshot() {
 
 function getHydratedSnapshot() {
   return hasHydratedFromServer;
+}
+
+function getShellCountsSnapshot() {
+  return globalShellCounts;
+}
+
+function getShellCountsServerSnapshot() {
+  return DEFAULT_SHELL_COUNTS;
 }
 
 const BRANDING_SNAPSHOT_KEY = 'erp_branding_snapshot_v1';
@@ -407,7 +451,87 @@ async function safeParseJsonResponse(res: Response): Promise<Record<string, unkn
   }
 }
 
+export async function refreshShellFromServer(): Promise<void> {
+  if (inFlightShell) return inFlightShell;
+  inFlightShell = (async () => {
+    try {
+      const res = await fetch('/api/shell', {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'include',
+      });
+      const json = await safeParseJsonResponse(res);
+      if (json.dbStatus) {
+        globalDbStatus = {
+          ...(json.dbStatus as DbStatusState),
+          lastMutationError: globalDbStatus.lastMutationError,
+        };
+      } else if (!res.ok || json.error) {
+        globalDbStatus = {
+          ...globalDbStatus,
+          mongoConnected: false,
+          error:
+            (typeof json.error === 'string' && json.error) ||
+            `Server returned HTTP ${res.status}`,
+        };
+      }
+      if ('session' in json) {
+        globalSession = (json.session as VerifiedClientSession | null) || null;
+      }
+      if (json.counts && typeof json.counts === 'object') {
+        globalShellCounts = {
+          ...DEFAULT_SHELL_COUNTS,
+          ...(json.counts as Partial<ShellCounts>),
+        };
+      }
+      if (json.settings && pendingMutationCount === 0) {
+        const settings = json.settings as Partial<AppState>;
+        const taxonomy = (json.taxonomy || {}) as Partial<AppState>;
+        globalState = normalizeServerState(
+          {
+            ...globalState,
+            cmsConfig: settings.cmsConfig ?? globalState.cmsConfig,
+            instituteRules: settings.instituteRules ?? globalState.instituteRules,
+            admissionFormConfig: settings.admissionFormConfig ?? globalState.admissionFormConfig,
+            mfsConfig: settings.mfsConfig ?? globalState.mfsConfig,
+            smsConfig: settings.smsConfig ?? globalState.smsConfig,
+            academicClasses: taxonomy.academicClasses ?? globalState.academicClasses,
+            subjects: taxonomy.subjects ?? globalState.subjects,
+            events: taxonomy.events ?? globalState.events,
+            publicStats: {
+              activeStudents: globalShellCounts.activeStudents,
+              totalTeachers: globalShellCounts.totalTeachers,
+            },
+          },
+          globalSession
+        );
+        saveBrandingSnapshot(globalState.cmsConfig);
+      }
+    } catch (err) {
+      globalDbStatus = {
+        ...globalDbStatus,
+        mongoConnected: false,
+        error: err instanceof Error ? err.message : 'Failed to reach server',
+      };
+    } finally {
+      hasHydratedShell = true;
+      hasHydratedFromServer = true;
+      inFlightShell = null;
+      listeners.forEach((l) => l());
+    }
+  })();
+  return inFlightShell;
+}
+
 export async function refreshFromServer(): Promise<void> {
+  // Always hydrate the lightweight /api/shell first so branding/navigation/auth paint fast.
+  // Shell-only pages (login, head-of-institute, tracking) stop here and never call /api/bootstrap.
+  const shellOnly = isShellOnlyPathname();
+  if (!hasHydratedShell || shellOnly) {
+    await refreshShellFromServer();
+    if (shellOnly) return;
+  }
+
   if (inFlightBootstrap) return inFlightBootstrap;
   inFlightBootstrap = (async () => {
     try {
@@ -436,6 +560,14 @@ export async function refreshFromServer(): Promise<void> {
       }
       if (json.state && pendingMutationCount === 0) {
         globalState = normalizeServerState(json.state as Partial<AppState>, globalSession);
+        if (globalState.publicStats) {
+          globalShellCounts = {
+            ...globalShellCounts,
+            activeStudents: globalState.publicStats.activeStudents,
+            totalTeachers: globalState.publicStats.totalTeachers,
+          };
+        }
+        hasLoadedFullState = true;
         saveBrandingSnapshot(globalState.cmsConfig);
       }
     } catch (err) {
@@ -2282,6 +2414,11 @@ export function useERPStore() {
   const isHydrated = useSyncExternalStore(subscribe, getHydratedSnapshot, getHydratedServerSnapshot);
   const dbStatus = useSyncExternalStore(subscribe, getDbStatusSnapshot, getDbStatusServerSnapshot);
   const authSession = useSyncExternalStore(subscribe, getSessionSnapshot, getSessionServerSnapshot);
+  const shellCounts = useSyncExternalStore(
+    subscribe,
+    getShellCountsSnapshot,
+    getShellCountsServerSnapshot
+  );
 
   const state: AppState =
     !isHydrated && ssrCms ? { ...rawState, cmsConfig: ssrCms } : rawState;
@@ -2309,7 +2446,7 @@ export function useERPStore() {
         listeners.forEach((l) => l());
       }
     }
-    if (!hasHydratedFromServer) {
+    if (!hasHydratedShell || (!isShellOnlyPathname() && !hasLoadedFullState)) {
       void refreshFromServer();
     }
     if (!syncTimer) {
@@ -2387,6 +2524,8 @@ export function useERPStore() {
     isHydrated,
     dbStatus,
     authSession,
+    shellCounts,
+    refreshShellFromServer,
     refreshFromServer,
     clearDbError,
     seedNctbPresets,

@@ -24,6 +24,7 @@ export const COLLECTIONS = {
   CLASS_FEE_STRUCTURES: 'class_fee_structures',
   PAYMENT_TRANSACTIONS: 'payment_transactions',
   AUDIT_LOGS: 'audit_logs',
+  RATE_LIMITS: 'rate_limits',
   SYNC_META: 'sync_meta',
 } as const;
 
@@ -153,6 +154,12 @@ async function ensureIndexes(db: Db): Promise<void> {
         db.collection(COLLECTIONS.INVOICES).createIndex({ status: 1, paymentDate: -1 }),
         db.collection(COLLECTIONS.INVOICES).createIndex({ transactionId: 1 }, { sparse: true }),
         db.collection(COLLECTIONS.INVOICES).createIndex({ applicationId: 1 }, { sparse: true }),
+        db
+          .collection(COLLECTIONS.INVOICES)
+          .createIndex(
+            { invoiceDedupKey: 1 },
+            { unique: true, partialFilterExpression: { invoiceDedupKey: { $type: 'string' } } }
+          ),
         db.collection(COLLECTIONS.NOTICES).createIndex({ id: 1 }, { unique: true }),
         db.collection(COLLECTIONS.EVENTS).createIndex({ id: 1 }, { unique: true }),
         db.collection(COLLECTIONS.SMS_LOGS).createIndex({ id: 1 }, { unique: true }),
@@ -187,6 +194,7 @@ async function ensureIndexes(db: Db): Promise<void> {
         db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ timestamp: -1 }),
         db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ actorId: 1, timestamp: -1 }),
         db.collection(COLLECTIONS.AUDIT_LOGS).createIndex({ action: 1, timestamp: -1 }),
+        db.collection(COLLECTIONS.RATE_LIMITS).createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       ]);
     })().catch((err) => {
       globalThis.__mongoIndexesPromise = undefined;

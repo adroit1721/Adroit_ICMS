@@ -1,4 +1,4 @@
-const CACHE_NAME = 'school-erp-shell-v7';
+const CACHE_NAME = 'school-erp-shell-v8';
 const STATIC_ASSETS = [
   '/pwa-192x192.png',
   '/pwa-512x512.png',
@@ -6,7 +6,6 @@ const STATIC_ASSETS = [
   '/apple-touch-icon.png',
   '/icon.svg',
   '/api/branding/crest',
-  '/assets/aistudio/rajabari_hat_exact_logo_loader_a9f06f80.html',
 ];
 
 const OFFLINE_HTML = `<!DOCTYPE html>

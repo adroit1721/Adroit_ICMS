@@ -68,6 +68,58 @@ export function stripId<T extends Record<string, unknown>>(doc: T): Omit<T, '_id
   return copy;
 }
 
+export function buildInvoiceDedupKey(studentId: string, month: string): string {
+  return `${String(studentId || '').trim()}::${String(month || '').trim().toLowerCase()}`;
+}
+
+interface InvoiceCounterDoc {
+  _id: string;
+  seq: number;
+}
+
+/**
+ * Atomically reserves a contiguous block of sequential invoice numbers (`INV-YYYY-NNNN` or `INV-NNNN`)
+ * using MongoDB findOneAndUpdate `$inc`, safe under concurrent bulk-generation clicks.
+ */
+export async function allocateInvoiceNoBatch(db: Db, count: number): Promise<string[]> {
+  if (count <= 0) return [];
+  const metaCol = db.collection<InvoiceCounterDoc>(COLLECTIONS.SYNC_META);
+  const year = getTodayDateBD().slice(0, 4);
+  const counterId = `invoice_seq_${year}`;
+
+  const existingMeta = await metaCol.findOne({ _id: counterId });
+  if (!existingMeta) {
+    const existingInvoices = await db
+      .collection<StudentInvoice>(COLLECTIONS.INVOICES)
+      .find({}, { projection: { invoiceNo: 1 } })
+      .toArray();
+    let maxSeq = 1000;
+    for (const inv of existingInvoices) {
+      const m = String(inv.invoiceNo || '').match(/(\d+)$/);
+      if (m) {
+        const parsed = parseInt(m[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxSeq && parsed < 90_000_000) {
+          maxSeq = parsed;
+        }
+      }
+    }
+    await metaCol.updateOne(
+      { _id: counterId },
+      { $setOnInsert: { seq: maxSeq } },
+      { upsert: true }
+    );
+  }
+
+  const res = await metaCol.findOneAndUpdate(
+    { _id: counterId },
+    { $inc: { seq: count } },
+    { upsert: true, returnDocument: 'after' }
+  );
+  const endSeq = typeof res?.seq === 'number' ? res.seq : 1000 + count;
+  const startSeq = endSeq - count + 1;
+  return Array.from({ length: count }, (_, idx) => `INV-${year}-${String(startSeq + idx).padStart(4, '0')}`);
+}
+
 export const DEFAULT_FEE_HEADS: Omit<FeeHead, 'createdAt' | 'updatedAt'>[] = [
   {
     id: 'khat-tuition',

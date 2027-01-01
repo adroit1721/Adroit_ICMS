@@ -48,11 +48,11 @@ export async function GET(req: NextRequest) {
         .toArray(),
       db
         .collection<StudentInvoice>(COLLECTIONS.INVOICES)
-        .find({}, { projection: { _id: 0, totalPayable: 1, paidAmount: 1, waiverTotal: 1 } })
+        .find({}, { projection: { _id: 0, id: 1, totalPayable: 1, paidAmount: 1, waiverTotal: 1 } })
         .toArray(),
       db
         .collection<PaymentTransaction>(COLLECTIONS.PAYMENT_TRANSACTIONS)
-        .find({}, { projection: { _id: 0, kind: 1, reversesKind: 1, amount: 1, recordedDate: 1 } })
+        .find({}, { projection: { _id: 0, invoiceId: 1, kind: 1, reversesKind: 1, amount: 1, recordedDate: 1 } })
         .toArray(),
       db
         .collection<LeaveRequest>(COLLECTIONS.LEAVE_REQUESTS)
@@ -148,17 +148,16 @@ export async function GET(req: NextRequest) {
     const attendancePercentage =
       markedTotal > 0 ? Math.round(((presentCount + lateCount) / markedTotal) * 100) : 0;
 
-    // Authoritative finance summary combining invoices and immutable payment_transactions
+    // Authoritative finance summary combining net invoices and immutable payment_transactions
     let totalInvoiced = 0;
     let totalWaived = 0;
-    let invoicePaidFallback = 0;
     for (const inv of invoices) {
+      // Note: inv.totalPayable is already NET of waivers (grossPayable - waiverTotal)
       totalInvoiced += Number(inv.totalPayable || 0);
       totalWaived += Number(inv.waiverTotal || 0);
-      invoicePaidFallback += Number(inv.paidAmount || 0);
     }
 
-    let netLedgerCollected = 0;
+    const ledgerPaidByInvoice = new Map<string, number>();
     let todayCollected = 0;
     let monthCollected = 0;
     for (const tx of transactions) {
@@ -170,14 +169,28 @@ export async function GET(req: NextRequest) {
       else if (tx.kind === 'reversal' && tx.reversesKind === 'payment') cashDelta = -amt;
 
       if (cashDelta !== 0) {
-        netLedgerCollected += cashDelta;
+        if (tx.invoiceId) {
+          ledgerPaidByInvoice.set(
+            tx.invoiceId,
+            (ledgerPaidByInvoice.get(tx.invoiceId) || 0) + cashDelta
+          );
+        }
         if (recordedDate.startsWith(todayStr)) todayCollected += cashDelta;
         if (recordedDate.startsWith(currentMonthPrefix)) monthCollected += cashDelta;
       }
     }
 
-    const totalCollected = Math.max(0, transactions.length > 0 ? Math.max(netLedgerCollected, invoicePaidFallback) : invoicePaidFallback);
-    const totalOutstanding = Math.max(0, totalInvoiced - totalCollected - totalWaived);
+    // Per-invoice reconciliation: trust immutable ledger rows (even after reversals);
+    // fall back to inv.paidAmount only for legacy pre-ledger invoices without transactions.
+    let totalCollected = 0;
+    for (const inv of invoices) {
+      if (inv.id && ledgerPaidByInvoice.has(inv.id)) {
+        totalCollected += Math.max(0, ledgerPaidByInvoice.get(inv.id) || 0);
+      } else {
+        totalCollected += Math.max(0, Number(inv.paidAmount || 0));
+      }
+    }
+    const totalOutstanding = Math.max(0, Math.round((totalInvoiced - totalCollected) * 100) / 100);
 
     return NextResponse.json({
       ok: true,
@@ -242,14 +255,24 @@ export async function GET(req: NextRequest) {
         category: n.category,
         description: n.description,
       })),
-      recentAuditLogs: recentAuditLogs.map((log) => ({
-        id: log.id,
-        action: log.action,
-        summary: log.summary,
-        actorName: log.actorName,
-        actorRole: log.actorRole,
-        timestamp: log.timestamp,
-      })),
+      recentAuditLogs: recentAuditLogs
+        .filter((log) => {
+          if (access.isSuperAdmin) return true;
+          const act = String(log.action || '');
+          return (
+            !act.startsWith('auth.') &&
+            !act.startsWith('head_of_institute.install_link_') &&
+            !act.startsWith('payment.webhook_')
+          );
+        })
+        .map((log) => ({
+          id: log.id,
+          action: log.action,
+          summary: log.summary,
+          actorName: log.actorName,
+          actorRole: log.actorRole,
+          timestamp: log.timestamp,
+        })),
     });
   } catch (err) {
     return NextResponse.json(

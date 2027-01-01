@@ -120,7 +120,10 @@ export default function StudentLoginPage() {
                   setErrorMsg(null);
                 }}
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-sm font-medium font-mono text-on-surface focus:outline-none focus:ring-2 focus:ring-primary-container/25 focus:bg-white transition-all"
-                placeholder="e.g. AG20250001 or Roll #"
+                placeholder={`e.g. AG${new Intl.DateTimeFormat('en-CA', {
+                  timeZone: 'Asia/Dhaka',
+                  year: 'numeric',
+                }).format(new Date())}0001 or Roll #`}
               />
             </div>
           </div>

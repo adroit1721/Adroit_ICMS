@@ -20,8 +20,14 @@ function isHomeNoticePdf(notice: Notice): boolean {
 
 function HomePageContent() {
   const { state } = useERPStore();
-  const { cmsConfig, notices, students, teachers, publicStats } = state;
+  const { cmsConfig, notices, students, teachers, publicStats, instituteRules } = state;
   const { openResultPortal } = usePublicShell();
+  const currentYearBD = Number(
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka', year: 'numeric' }).format(new Date())
+  );
+  const intakeYearLabel =
+    instituteRules?.activeAcademicYear?.trim() ||
+    `${currentYearBD}\u2013${String(currentYearBD + 1).slice(-2)}`;
 
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [currentSlide, setCurrentSlide] = useState(0);
@@ -291,7 +297,9 @@ function HomePageContent() {
               <h3 className="text-sm font-bold text-on-surface group-hover:text-primary-container transition-colors">
                 Online Admission
               </h3>
-              <p className="text-xs text-on-surface-variant truncate">Apply for 2025&ndash;26 intake</p>
+              <p className="text-xs text-on-surface-variant truncate">
+                Apply for {intakeYearLabel} intake
+              </p>
             </div>
           </Link>
 

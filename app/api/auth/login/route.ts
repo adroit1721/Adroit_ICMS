@@ -9,7 +9,7 @@ import {
   verifyPassword,
 } from '@/lib/server/security';
 import { StoredAdminUser, StoredStudent, StoredTeacher } from '@/lib/server/erp-repository';
-import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { checkRateLimitDistributed, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { writeAuditLog } from '@/lib/server/audit-log';
 
 function escapeRegex(value: string): string {
@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
     }
 
     const clientIp = getClientIp(req);
-    const ipLimit = checkRateLimit(`login-ip:${clientIp}`, 25, 15 * 60_000);
+    const ipLimit = await checkRateLimitDistributed(`login-ip:${clientIp}`, 25, 15 * 60_000);
     if (!ipLimit.allowed) {
       return rateLimitResponse(
         ipLimit.retryAfterSeconds,
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
     )
       .trim()
       .toLowerCase();
-    const acctLimit = checkRateLimit(`login:${portal}:${clientIp}:${attemptIdentifier}`, 10, 15 * 60_000);
+    const acctLimit = await checkRateLimitDistributed(`login:${portal}:${clientIp}:${attemptIdentifier}`, 10, 15 * 60_000);
     if (!acctLimit.allowed) {
       return rateLimitResponse(
         acctLimit.retryAfterSeconds,

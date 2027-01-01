@@ -7,7 +7,7 @@ import {
   sanitizeMongoInput,
   verifyAdmissionVerifyToken,
 } from '@/lib/server/security';
-import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { checkRateLimitDistributed, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { normalizeDobToIso } from '@/lib/server/admission-billing-service';
 import { normalizeCycleKey } from '@/lib/academic-helpers';
 import { normalizeBdMobileInput } from '@/lib/student-schema';
@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
   if (!assertTrustedOrigin(req)) {
     return NextResponse.json({ error: 'Untrusted request origin' }, { status: 403 });
   }
-  const rl = checkRateLimit(`adm-track:${getClientIp(req)}`, 20, 10 * 60_000);
+  const rl = await checkRateLimitDistributed(`adm-track:${getClientIp(req)}`, 20, 10 * 60_000);
   if (!rl.allowed) {
     return rateLimitResponse(rl.retryAfterSeconds);
   }

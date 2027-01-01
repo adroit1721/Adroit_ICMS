@@ -15,7 +15,7 @@ import {
   getSessionFromRequest,
   hasAdminRole,
 } from '@/lib/server/security';
-import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
+import { checkRateLimitDistributed, getClientIp, rateLimitResponse } from '@/lib/server/rate-limit';
 import { writeAuditLog } from '@/lib/server/audit-log';
 import {
   getHolidayStatusForDate,
@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
     }
 
     const ip = getClientIp(req);
-    const rl = checkRateLimit(`marksheet-sync:${session.userId}:${ip}`, 25, 60_000);
+    const rl = await checkRateLimitDistributed(`marksheet-sync:${session.userId}:${ip}`, 25, 60_000);
     if (!rl.allowed) {
       return rateLimitResponse(rl.retryAfterSeconds, 'Too many sync requests.');
     }

@@ -21,6 +21,7 @@ import CashbookPanel from '@/components/admin/billing/CashbookPanel';
 import AgingDefaultersPanel from '@/components/admin/billing/AgingDefaultersPanel';
 import FeeStructurePanel from '@/components/admin/billing/FeeStructurePanel';
 import InvoiceLedgerModal from '@/components/admin/billing/InvoiceLedgerModal';
+import { fetchPaginatedInvoices, PaginatedResult } from '@/lib/api/domain-client';
 
 function getCurrentMonthLabelBD(): string {
   try {
@@ -43,6 +44,7 @@ function BillingTabInner() {
   const {
     state,
     authSession,
+    dbStatus,
     recordFeePayment,
     updateMfsConfig,
     refreshFromServer,
@@ -53,8 +55,12 @@ function BillingTabInner() {
   const [subTab, setSubTab] = useState<'ledger' | 'cashbook' | 'aging' | 'structure' | 'gateway'>('ledger');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [invoicePage, setInvoicePage] = useState(1);
   const INVOICES_PER_PAGE = 25;
+  const [pagedInvoiceData, setPagedInvoiceData] = useState<PaginatedResult<StudentInvoice> | null>(null);
+  const [invoiceListLoading, setInvoiceListLoading] = useState(false);
+  const [invoiceListRefreshKey, setInvoiceListRefreshKey] = useState(0);
   const [showCollectModal, setShowCollectModal] = useState(false);
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [bulkGenerating, setBulkGenerating] = useState(false);
@@ -107,6 +113,38 @@ function BillingTabInner() {
   const totalWaived = invoices.reduce((acc, i) => acc + (i.waiverTotal || 0), 0);
   const totalOutstanding = Math.max(0, totalInvoiced - totalCollected);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  useEffect(() => {
+    if (subTab !== 'ledger') return;
+    const ac = new AbortController();
+    setInvoiceListLoading(true);
+    fetchPaginatedInvoices(
+      {
+        page: invoicePage,
+        limit: INVOICES_PER_PAGE,
+        status: filterStatus !== 'all' ? filterStatus : undefined,
+        q: debouncedSearch || undefined,
+      },
+      ac.signal
+    )
+      .then((res) => {
+        setPagedInvoiceData(res);
+      })
+      .catch(() => {
+        // Ignore aborts; table falls back gracefully to in-memory slice if needed
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setInvoiceListLoading(false);
+      });
+    return () => ac.abort();
+  }, [subTab, invoicePage, filterStatus, debouncedSearch, invoiceListRefreshKey, dbStatus.syncVersion]);
+
   const filteredInvoices = invoices.filter((inv) => {
     const matchesStatus = filterStatus === 'all' || inv.status === filterStatus;
     const q = searchTerm.toLowerCase();
@@ -118,12 +156,17 @@ function BillingTabInner() {
       (inv.transactionId || '').toLowerCase().includes(q);
     return matchesStatus && matchesSearch;
   });
-  const totalInvoicePages = Math.max(1, Math.ceil(filteredInvoices.length / INVOICES_PER_PAGE));
+  const totalInvoiceCount = pagedInvoiceData ? pagedInvoiceData.total : filteredInvoices.length;
+  const totalInvoicePages = pagedInvoiceData
+    ? pagedInvoiceData.totalPages
+    : Math.max(1, Math.ceil(filteredInvoices.length / INVOICES_PER_PAGE));
   const safeInvoicePage = Math.min(invoicePage, totalInvoicePages);
-  const pagedInvoices = filteredInvoices.slice(
-    (safeInvoicePage - 1) * INVOICES_PER_PAGE,
-    safeInvoicePage * INVOICES_PER_PAGE
-  );
+  const pagedInvoices = pagedInvoiceData
+    ? pagedInvoiceData.items
+    : filteredInvoices.slice(
+        (safeInvoicePage - 1) * INVOICES_PER_PAGE,
+        safeInvoicePage * INVOICES_PER_PAGE
+      );
 
   const handleCollectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,6 +184,7 @@ function BillingTabInner() {
     setTransactionId('');
     if (created) {
       setReceiptInvoice(created);
+      setInvoiceListRefreshKey((k) => k + 1);
       showToast(`Recorded ৳${created.paidAmount} via ${paymentMethod} for ${created.studentName}.`);
     }
   };
@@ -168,6 +212,7 @@ function BillingTabInner() {
       }
       setShowBulkModal(false);
       await refreshFromServer();
+      setInvoiceListRefreshKey((k) => k + 1);
       const count = Number(data.createdCount || 0);
       showToast(
         count > 0
@@ -485,6 +530,7 @@ function BillingTabInner() {
                                 });
                                 if (settled) {
                                   setReceiptInvoice(settled);
+                                  setInvoiceListRefreshKey((k) => k + 1);
                                   showToast(
                                     isPending
                                       ? `Verified ৳${verifyAmount} (${verifyMethod}) for ${settled.studentName}.`
@@ -508,17 +554,20 @@ function BillingTabInner() {
                 </tbody>
               </table>
             </div>
-            {filteredInvoices.length > INVOICES_PER_PAGE && (
+            {(totalInvoiceCount > INVOICES_PER_PAGE || invoiceListLoading) && (
               <div className="flex items-center justify-between px-4 py-3 border-t border-outline-variant/20 bg-surface-container-low/50 text-xs text-on-surface-variant">
                 <span>
-                  Showing {(safeInvoicePage - 1) * INVOICES_PER_PAGE + 1}–
-                  {Math.min(safeInvoicePage * INVOICES_PER_PAGE, filteredInvoices.length)} of{' '}
-                  {filteredInvoices.length} invoices
+                  {invoiceListLoading
+                    ? 'Loading page from server...'
+                    : `Showing ${totalInvoiceCount === 0 ? 0 : (safeInvoicePage - 1) * INVOICES_PER_PAGE + 1}–${Math.min(
+                        safeInvoicePage * INVOICES_PER_PAGE,
+                        totalInvoiceCount
+                      )} of ${totalInvoiceCount} invoices`}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={safeInvoicePage <= 1}
+                    disabled={safeInvoicePage <= 1 || invoiceListLoading}
                     onClick={() => setInvoicePage((p) => Math.max(1, p - 1))}
                     className="px-3 py-1 rounded-lg border border-outline-variant/40 bg-white text-on-surface font-semibold disabled:opacity-40 cursor-pointer"
                   >
@@ -529,7 +578,7 @@ function BillingTabInner() {
                   </span>
                   <button
                     type="button"
-                    disabled={safeInvoicePage >= totalInvoicePages}
+                    disabled={safeInvoicePage >= totalInvoicePages || invoiceListLoading}
                     onClick={() => setInvoicePage((p) => Math.min(totalInvoicePages, p + 1))}
                     className="px-3 py-1 rounded-lg border border-outline-variant/40 bg-white text-on-surface font-semibold disabled:opacity-40 cursor-pointer"
                   >

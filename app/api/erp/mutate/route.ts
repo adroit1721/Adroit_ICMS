@@ -2336,19 +2336,58 @@ export async function POST(req: NextRequest) {
         const id = String(payload.id || '').trim();
         const col = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
         const existing = await col.findOne({ id });
+        if (!existing) {
+          return NextResponse.json({ error: 'Student not found.' }, { status: 404 });
+        }
+
+        const [txCount, protectedInvoiceCount] = await Promise.all([
+          db.collection(COLLECTIONS.PAYMENT_TRANSACTIONS).countDocuments({ studentId: id }),
+          db.collection<StudentInvoice>(COLLECTIONS.INVOICES).countDocuments({
+            studentId: id,
+            $or: [
+              { paidAmount: { $gt: 0 } },
+              { waiverTotal: { $gt: 0 } },
+              { status: { $in: ['Paid', 'Partial', 'Waived', 'Pending Verification'] } },
+            ],
+          }),
+        ]);
+
+        if (txCount > 0 || protectedInvoiceCount > 0) {
+          const today = getTodayDateBD();
+          await col.updateOne(
+            { id },
+            {
+              $set: {
+                status: 'Transferred',
+                tcIssuedAt: existing.tcIssuedAt || today,
+                tcReason:
+                  existing.tcReason ||
+                  'Archived automatically to preserve financial ledger & receipt history',
+                updatedAt: new Date().toISOString(),
+              },
+            }
+          );
+          const syncVersion = await bumpSyncVersion(db, 'students');
+          return NextResponse.json({
+            ok: true,
+            archived: true,
+            message:
+              'Student has payment/waiver records, so they were archived as Transferred to preserve the financial ledger and receipt history.',
+            syncVersion,
+          });
+        }
+
         await col.deleteOne({ id });
         await db.collection(COLLECTIONS.MARK_ENTRIES).deleteMany({ studentId: id });
         await db.collection(COLLECTIONS.INVOICES).deleteMany({ studentId: id });
         await db
           .collection(COLLECTIONS.ADMISSIONS)
           .updateMany({ enrolledStudentId: id }, { $unset: { enrolledStudentId: '' } });
-        if (existing) {
-          await destroyManyCloudinaryAssets(collectStudentMediaEntries(existing));
-        }
+        await destroyManyCloudinaryAssets(collectStudentMediaEntries(existing));
         const syncVersion = await bumpSyncVersion(db, 'students');
         await bumpSyncVersion(db, 'markEntries');
         await bumpSyncVersion(db, 'invoices');
-        return NextResponse.json({ ok: true, syncVersion });
+        return NextResponse.json({ ok: true, archived: false, syncVersion });
       }
 
       case 'bulkDeleteStudents': {
@@ -2360,30 +2399,64 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ ok: true, deletedIds: [], blockedIds: [], deletedCount: 0 });
         }
 
+        const [txStudentIds, protectedInvoices] = await Promise.all([
+          db
+            .collection<{ studentId: string }>(COLLECTIONS.PAYMENT_TRANSACTIONS)
+            .find({ studentId: { $in: requestedIds } }, { projection: { studentId: 1 } })
+            .toArray(),
+          db
+            .collection<StudentInvoice>(COLLECTIONS.INVOICES)
+            .find(
+              {
+                studentId: { $in: requestedIds },
+                $or: [
+                  { paidAmount: { $gt: 0 } },
+                  { waiverTotal: { $gt: 0 } },
+                  { status: { $in: ['Paid', 'Partial', 'Waived', 'Pending Verification'] } },
+                ],
+              },
+              { projection: { studentId: 1 } }
+            )
+            .toArray(),
+        ]);
+
+        const protectedSet = new Set<string>();
+        for (const t of txStudentIds) if (t.studentId) protectedSet.add(t.studentId);
+        for (const inv of protectedInvoices) if (inv.studentId) protectedSet.add(inv.studentId);
+
+        const blockedIds = requestedIds.filter((id) => protectedSet.has(id));
+        const safeDeleteIds = requestedIds.filter((id) => !protectedSet.has(id));
+
         const col = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
-        const toRemove = await col.find({ id: { $in: requestedIds } }).toArray();
-        await col.deleteMany({ id: { $in: requestedIds } });
-        await db.collection(COLLECTIONS.MARK_ENTRIES).deleteMany({ studentId: { $in: requestedIds } });
-        await db.collection(COLLECTIONS.INVOICES).deleteMany({ studentId: { $in: requestedIds } });
-        await db
-          .collection(COLLECTIONS.ADMISSIONS)
-          .updateMany(
-            { enrolledStudentId: { $in: requestedIds } },
-            { $unset: { enrolledStudentId: '' } }
-          );
-        const mediaEntries = toRemove.flatMap((stu) => collectStudentMediaEntries(stu));
-        if (mediaEntries.length > 0) {
-          await destroyManyCloudinaryAssets(mediaEntries);
+        if (safeDeleteIds.length > 0) {
+          const toRemove = await col.find({ id: { $in: safeDeleteIds } }).toArray();
+          await col.deleteMany({ id: { $in: safeDeleteIds } });
+          await db.collection(COLLECTIONS.MARK_ENTRIES).deleteMany({ studentId: { $in: safeDeleteIds } });
+          await db.collection(COLLECTIONS.INVOICES).deleteMany({ studentId: { $in: safeDeleteIds } });
+          await db
+            .collection(COLLECTIONS.ADMISSIONS)
+            .updateMany(
+              { enrolledStudentId: { $in: safeDeleteIds } },
+              { $unset: { enrolledStudentId: '' } }
+            );
+          const mediaEntries = toRemove.flatMap((stu) => collectStudentMediaEntries(stu));
+          if (mediaEntries.length > 0) {
+            await destroyManyCloudinaryAssets(mediaEntries);
+          }
+          await bumpSyncVersion(db, 'markEntries');
+          await bumpSyncVersion(db, 'invoices');
         }
-        await bumpSyncVersion(db, 'markEntries');
-        await bumpSyncVersion(db, 'invoices');
 
         const syncVersion = await bumpSyncVersion(db, 'students');
         return NextResponse.json({
           ok: true,
-          deletedIds: requestedIds,
-          blockedIds: [],
-          deletedCount: requestedIds.length,
+          deletedIds: safeDeleteIds,
+          blockedIds,
+          deletedCount: safeDeleteIds.length,
+          message:
+            blockedIds.length > 0
+              ? `Deleted ${safeDeleteIds.length} student(s). ${blockedIds.length} student(s) with payment/ledger history were kept intact — archive them as Transferred instead.`
+              : undefined,
           syncVersion,
         });
       }
@@ -2495,7 +2568,7 @@ export async function POST(req: NextRequest) {
         const graduatedYear = String(payload.graduatedYear || '').trim();
         const graduatedWing = payload.graduatedWing === 'HSC' ? 'HSC' : 'SSC';
         const settings = await ensureSettingsDoc(db);
-        const yearVal = graduatedYear || settings.instituteRules.activeAcademicYear || '2025';
+        const yearVal = graduatedYear || settings.instituteRules.activeAcademicYear || getTodayDateBD().slice(0, 4);
         await db.collection<StoredStudent>(COLLECTIONS.STUDENTS).updateMany(
           { id: { $in: studentIds } },
           {
