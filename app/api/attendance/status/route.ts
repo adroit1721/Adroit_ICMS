@@ -85,6 +85,7 @@ export async function GET(req: NextRequest) {
     const todayBD = getTodayDateBD();
     const dateParam = (searchParams.get('date') || todayBD).trim();
     const date = isValidDateString(dateParam) ? dateParam : todayBD;
+    const summaryOnly = searchParams.get('summaryOnly') === '1' && isAllowedAdmin;
 
     const db = await getDb();
     const settings = await ensureSettingsDoc(db);
@@ -92,19 +93,33 @@ export async function GET(req: NextRequest) {
     const [classes, records, events, routines, teachers, pendingLeavesCount, pendingLateFlags] =
       await Promise.all([
         db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).find({}).toArray(),
-        db.collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS).find({ date }).toArray(),
+        db
+          .collection<AttendanceRecord>(COLLECTIONS.ATTENDANCE_RECORDS)
+          .find(
+            { date },
+            summaryOnly
+              ? { projection: { _id: 0, className: 1, group: 1, sectionName: 1, shift: 1, periodKey: 1, summary: 1 } }
+              : undefined
+          )
+          .toArray(),
         db.collection<AcademicEvent>(COLLECTIONS.EVENTS).find({ type: 'Holiday' }).toArray(),
         db.collection<ClassRoutineDay>(COLLECTIONS.CLASS_ROUTINES).find({}).toArray(),
-        db
-          .collection<Teacher>(COLLECTIONS.TEACHERS)
-          .find({}, { projection: { id: 1, name: 1, employeeId: 1, designation: 1 } })
-          .toArray(),
+        summaryOnly
+          ? Promise.resolve([] as Teacher[])
+          : db
+              .collection<Teacher>(COLLECTIONS.TEACHERS)
+              .find({}, { projection: { id: 1, name: 1, employeeId: 1, designation: 1 } })
+              .toArray(),
         db.collection<LeaveRequest>(COLLECTIONS.LEAVE_REQUESTS).countDocuments({ status: 'pending' }),
-        db
-          .collection<LateArrivalFlag>(COLLECTIONS.ATTENDANCE_EXCEPTIONS)
-          .find({ kind: 'late_flag', date, status: 'pending' })
-          .sort({ createdAt: -1 })
-          .toArray(),
+        summaryOnly
+          ? db
+              .collection<LateArrivalFlag>(COLLECTIONS.ATTENDANCE_EXCEPTIONS)
+              .countDocuments({ kind: 'late_flag', date, status: 'pending' })
+          : db
+              .collection<LateArrivalFlag>(COLLECTIONS.ATTENDANCE_EXCEPTIONS)
+              .find({ kind: 'late_flag', date, status: 'pending' })
+              .sort({ createdAt: -1 })
+              .toArray(),
       ]);
 
     // Deduplicate classes by name (active cycle wins)
@@ -125,6 +140,118 @@ export async function GET(req: NextRequest) {
       recordMap.set(key, r);
     }
 
+    if (summaryOnly) {
+      let totalSlots = 0;
+      let submittedSlots = 0;
+      let pendingCount = 0;
+      let schoolPresent = 0;
+      let schoolAbsent = 0;
+      let schoolLate = 0;
+      let schoolLeave = 0;
+      let schoolTotal = 0;
+      const holidayTitles = new Set<string>();
+
+      for (const cls of uniqueClasses) {
+        const policy = resolveClassAttendancePolicy(cls, settings.instituteRules);
+        const holiday = getHolidayStatusForDate(events, settings.instituteRules, date, cls.name);
+        if (holiday.isHoliday && holiday.eventTitle) {
+          holidayTitles.add(holiday.eventTitle);
+        }
+        const shifts = cls.shifts && cls.shifts.length > 0 ? cls.shifts : (['Morning'] as ShiftType[]);
+        const groups = getClassSelectableGroups(cls);
+        const effGroups = groups.length > 0 ? groups : ['General'];
+
+        for (const sh of shifts) {
+          for (const grp of effGroups) {
+            const sections = getEffectiveSectionsForClassGroup(
+              cls,
+              grp as 'Science' | 'Humanities' | 'Business Studies' | 'General'
+            );
+            const effSections = sections.length > 0 ? sections : ['Common'];
+
+            for (const sec of effSections) {
+              if (policy.attendanceMode === 'period') {
+                const routinePeriods = getRoutinePeriodsForSlot(
+                  routines,
+                  date,
+                  cls.name,
+                  grp,
+                  sec,
+                  sh
+                );
+                const periodList =
+                  routinePeriods.length > 0
+                    ? routinePeriods
+                    : [{ periodKey: 'P1', periodNumber: 1 }];
+                for (const p of periodList) {
+                  totalSlots += 1;
+                  const recKey = `${cls.name}::${normalizeGroupKey(grp)}::${normalizeSectionKey(sec)}::${normalizeShift(sh)}::${p.periodKey}`;
+                  const rec = recordMap.get(recKey);
+                  if (rec) {
+                    submittedSlots += 1;
+                    if (p.periodNumber === 1) {
+                      schoolPresent += rec.summary.present;
+                      schoolAbsent += rec.summary.absent;
+                      schoolLate += rec.summary.late;
+                      schoolLeave += rec.summary.leave;
+                      schoolTotal += rec.summary.total;
+                    }
+                  } else if (!holiday.isHoliday) {
+                    pendingCount += 1;
+                  }
+                }
+              } else {
+                totalSlots += 1;
+                const recKey = `${cls.name}::${normalizeGroupKey(grp)}::${normalizeSectionKey(sec)}::${normalizeShift(sh)}::DAY`;
+                const rec = recordMap.get(recKey);
+                if (rec) {
+                  submittedSlots += 1;
+                  schoolPresent += rec.summary.present;
+                  schoolAbsent += rec.summary.absent;
+                  schoolLate += rec.summary.late;
+                  schoolLeave += rec.summary.leave;
+                  schoolTotal += rec.summary.total;
+                } else if (!holiday.isHoliday) {
+                  pendingCount += 1;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const attendanceRate =
+        schoolTotal > 0 ? Number((((schoolPresent + schoolLate) / schoolTotal) * 100).toFixed(1)) : 0;
+
+      return NextResponse.json(
+        {
+          date,
+          today: todayBD,
+          summaryOnly: true,
+          isHolidayToday: holidayTitles.size > 0,
+          holidayTitles: Array.from(holidayTitles),
+          summary: {
+            totalSlots,
+            submittedSlots,
+            pendingCount,
+            unassignedCount: 0,
+            present: schoolPresent,
+            absent: schoolAbsent,
+            late: schoolLate,
+            leave: schoolLeave,
+            totalStudentsRecorded: schoolTotal,
+            attendanceRate,
+            pendingLeavesCount,
+            pendingLateFlagsCount:
+              typeof pendingLateFlags === 'number' ? pendingLateFlags : pendingLateFlags.length,
+          },
+          pendingSlots: [],
+        },
+        { headers: { 'Cache-Control': 'private, no-store, max-age=0' } }
+      );
+    }
+
+    const lateFlagsList = Array.isArray(pendingLateFlags) ? pendingLateFlags : [];
     const slots: StatusSlotSummary[] = [];
     let schoolPresent = 0;
     let schoolAbsent = 0;
@@ -310,13 +437,13 @@ export async function GET(req: NextRequest) {
           totalStudentsRecorded: schoolTotal,
           attendanceRate,
           pendingLeavesCount,
-          pendingLateFlagsCount: pendingLateFlags.length,
+          pendingLateFlagsCount: lateFlagsList.length,
         },
         slots,
         pendingSlots: pendingSlots.slice(0, 30),
         pendingLateFlags: isAllowedAdmin
-          ? pendingLateFlags.map((f) => stripMongoDoc(f as unknown as Record<string, unknown>))
-          : pendingLateFlags
+          ? lateFlagsList.map((f) => stripMongoDoc(f as unknown as Record<string, unknown>))
+          : lateFlagsList
               .filter((f) =>
                 slots.some(
                   (s) =>

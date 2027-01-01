@@ -5,6 +5,7 @@ import {
   assertTrustedOrigin,
   computeAdmissionVerifyToken,
   encryptAdminPin,
+  encryptAdminSecret,
   getSessionFromRequest,
   hasAdminRole,
   hashPassword,
@@ -3742,6 +3743,14 @@ export async function POST(req: NextRequest) {
         if (!username || password.length < 4) {
           return NextResponse.json({ error: 'Username and password (min 4 chars) required.' }, { status: 400 });
         }
+        const adminCol = db.collection<StoredAdminUser>(COLLECTIONS.ADMIN_USERS);
+        const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const duplicate = await adminCol.findOne({
+          username: { $regex: `^${escaped}$`, $options: 'i' },
+        });
+        if (duplicate) {
+          return NextResponse.json({ error: `Username "${username}" already exists.` }, { status: 409 });
+        }
         const safeRole: AdminRole =
           u.role && (ASSIGNABLE_ADMIN_ROLES as readonly string[]).includes(u.role)
             ? u.role
@@ -3755,13 +3764,22 @@ export async function POST(req: NextRequest) {
           active: u.active !== false,
           password: '',
           passwordHash: hashPassword(password),
+          passwordEnc: encryptAdminSecret(password),
           createdAt: now,
           updatedAt: now,
         };
         if (safeRole !== 'Admin' && Array.isArray(u.permissions)) {
           created.permissions = sanitizePermissionList(u.permissions).filter((id) => id !== 'system');
         }
-        await db.collection<StoredAdminUser>(COLLECTIONS.ADMIN_USERS).insertOne(created);
+        await adminCol.insertOne(created);
+        await writeAuditLog(db, {
+          req,
+          session: liveAdminSession,
+          action: 'admin_user.created',
+          targetType: 'admin_user',
+          targetId: created.id,
+          summary: `Created ${safeRole} account "${created.username}" (${created.fullName})`,
+        });
         const syncVersion = await bumpSyncVersion(db, 'admin_users');
         return NextResponse.json({ ok: true, data: sanitizeAdminUserOut(created), syncVersion });
       }
@@ -3797,14 +3815,37 @@ export async function POST(req: NextRequest) {
         const patch: Partial<StoredAdminUser> = {
           updatedAt: new Date().toISOString(),
         };
-        if (typeof updates.fullName === 'string') patch.fullName = updates.fullName.trim();
+        if (typeof updates.fullName === 'string' && updates.fullName.trim()) {
+          patch.fullName = updates.fullName.trim();
+        }
+        if (typeof updates.username === 'string' && updates.username.trim()) {
+          const nextUsername = updates.username.trim();
+          if (nextUsername.toLowerCase() !== targetUser.username.toLowerCase()) {
+            const escaped = nextUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const duplicate = await adminCol.findOne({
+              username: { $regex: `^${escaped}$`, $options: 'i' },
+              id: { $ne: id },
+            });
+            if (duplicate) {
+              return NextResponse.json(
+                { error: `Username "${nextUsername}" is already in use.` },
+                { status: 409 }
+              );
+            }
+          }
+          patch.username = nextUsername;
+        }
         if (updates.role && (ASSIGNABLE_ADMIN_ROLES as readonly string[]).includes(updates.role)) {
           patch.role = nextRole;
         }
         if (typeof updates.active === 'boolean') patch.active = updates.active;
+        let passwordUpdated = false;
         if (typeof updates.password === 'string' && updates.password.trim()) {
-          patch.passwordHash = hashPassword(updates.password.trim());
+          const cleanPass = updates.password.trim();
+          patch.passwordHash = hashPassword(cleanPass);
+          patch.passwordEnc = encryptAdminSecret(cleanPass);
           patch.password = '';
+          passwordUpdated = true;
         }
         if (nextRole !== 'Admin' && Array.isArray(updates.permissions)) {
           patch.permissions = sanitizePermissionList(updates.permissions).filter(
@@ -3817,8 +3858,21 @@ export async function POST(req: NextRequest) {
             ? { $set: patch, $unset: { permissions: '' } }
             : { $set: patch }
         );
+        await writeAuditLog(db, {
+          req,
+          session: liveAdminSession,
+          action: 'admin_user.updated',
+          targetType: 'admin_user',
+          targetId: id,
+          summary: `Updated account "${patch.username || targetUser.username}"${passwordUpdated ? ' (password updated)' : ''}`,
+        });
         const syncVersion = await bumpSyncVersion(db, 'admin_users');
-        return NextResponse.json({ ok: true, syncVersion });
+        const updatedDoc = await adminCol.findOne({ id });
+        return NextResponse.json({
+          ok: true,
+          ...(updatedDoc ? { data: sanitizeAdminUserOut(updatedDoc) } : {}),
+          syncVersion,
+        });
       }
 
       case 'deleteAdminUser': {

@@ -3,6 +3,7 @@ import { COLLECTIONS, getDb } from '@/lib/server/mongodb';
 import {
   assertTrustedOrigin,
   attachSessionCookie,
+  encryptAdminSecret,
   hashPassword,
   sanitizeMongoInput,
   signSessionToken,
@@ -102,18 +103,27 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Invalid User ID or Password.' }, { status: 401 });
       }
 
-      // Upgrade any legacy unhashed password automatically
-      if (!user.passwordHash) {
-        await adminCol.updateOne(
-          { id: user.id },
-          { $set: { passwordHash: hashPassword(password), password: '', updatedAt: new Date().toISOString() } }
-        );
+      // Upgrade any legacy unhashed password and seed encrypted reveal vault if missing
+      if (!user.passwordHash || !user.passwordEnc) {
+        const upgradePatch: Partial<StoredAdminUser> = {
+          updatedAt: new Date().toISOString(),
+        };
+        if (!user.passwordHash) {
+          upgradePatch.passwordHash = hashPassword(password);
+          upgradePatch.password = '';
+        }
+        if (!user.passwordEnc) {
+          const enc = encryptAdminSecret(password);
+          if (enc) upgradePatch.passwordEnc = enc;
+        }
+        await adminCol.updateOne({ id: user.id }, { $set: upgradePatch });
       }
 
       const sessionPayload = {
         portal: 'admin' as const,
         userId: user.id,
         username: user.username,
+        fullName: user.fullName || user.username,
         role: user.role,
       };
       await writeAuditLog(db, {

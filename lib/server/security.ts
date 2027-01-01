@@ -12,6 +12,7 @@ export interface VerifiedSession {
   portal: 'admin' | 'teacher' | 'student';
   userId: string;
   username: string;
+  fullName?: string;
   role: SessionPortalRole;
   permissions?: import('@/lib/rbac').AdminTabId[];
   exp: number;
@@ -90,6 +91,9 @@ export function decryptAdminPin(stored?: string | null): string {
     return '';
   }
 }
+
+export const encryptAdminSecret = encryptAdminPin;
+export const decryptAdminSecret = decryptAdminPin;
 
 export function verifyPassword(plainPassword: string, storedHash?: string | null): boolean {
   if (!storedHash || typeof plainPassword !== 'string') return false;
@@ -241,6 +245,7 @@ export function sanitizeMongoInput<T>(value: T): T {
         k === 'constructor' ||
         k === 'prototype' ||
         k === 'passwordHash' ||
+        k === 'passwordEnc' ||
         k === 'systemPinEnc' ||
         k === 'systemPin'
       ) {

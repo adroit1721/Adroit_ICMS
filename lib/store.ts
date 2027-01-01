@@ -67,6 +67,7 @@ export type UserRole =
 
 export interface AuthUser {
   username: string;
+  fullName?: string;
   role: UserRole;
   isLoggedIn: boolean;
 }
@@ -75,6 +76,7 @@ export interface VerifiedClientSession {
   portal: 'admin' | 'teacher' | 'student';
   userId: string;
   username: string;
+  fullName?: string;
   role: UserRole | 'Student';
   permissions?: import('./rbac').AdminTabId[];
   exp?: number;
@@ -168,17 +170,33 @@ const INITIAL_DB_STATUS: DbStatusState = {
 
 export interface ShellCounts {
   activeStudents: number;
+  totalStudents: number;
+  alumniStudents: number;
   totalTeachers: number;
+  teachingStaff: number;
+  supportStaff: number;
   publishedNotices: number;
+  totalAdmissions: number;
   pendingAdmissions: number;
+  admittedAdmissions: number;
+  totalInvoiced: number;
+  totalCollected: number;
   pendingLeaveRequests: number;
 }
 
 const DEFAULT_SHELL_COUNTS: ShellCounts = {
   activeStudents: 0,
+  totalStudents: 0,
+  alumniStudents: 0,
   totalTeachers: 0,
+  teachingStaff: 0,
+  supportStaff: 0,
   publishedNotices: 0,
+  totalAdmissions: 0,
   pendingAdmissions: 0,
+  admittedAdmissions: 0,
+  totalInvoiced: 0,
+  totalCollected: 0,
   pendingLeaveRequests: 0,
 };
 
@@ -401,6 +419,7 @@ function normalizeServerState(
     session && session.portal === 'admin'
       ? {
           username: session.username,
+          fullName: session.fullName || session.username,
           role: session.role as UserRole,
           isLoggedIn: true,
         }
@@ -2362,7 +2381,12 @@ const sendSmsBroadcast = (recipientGroup: string, recipientCount: number, messag
 };
 
 const addAdminUser = (user: Omit<AdminUserAccount, 'id'>) => {
-  const created: AdminUserAccount = { ...user, password: '', id: `adm-${uidSuffix()}` };
+  const created: AdminUserAccount = {
+    ...user,
+    password: '',
+    hasStoredPassword: Boolean(user.password?.trim()),
+    id: `adm-${uidSuffix()}`,
+  };
   globalState.adminUsers = [...globalState.adminUsers, created];
   notify();
   void mutateServer('addAdminUser', { user: { ...user, id: created.id } });
@@ -2370,11 +2394,39 @@ const addAdminUser = (user: Omit<AdminUserAccount, 'id'>) => {
 };
 
 const updateAdminUser = (id: string, updates: Partial<AdminUserAccount>) => {
+  const hasNewPassword = Boolean(updates.password && updates.password.trim());
   globalState.adminUsers = globalState.adminUsers.map((u) =>
-    u.id === id ? { ...u, ...updates, password: '' } : u
+    u.id === id
+      ? {
+          ...u,
+          ...updates,
+          password: '',
+          ...(hasNewPassword ? { hasStoredPassword: true } : {}),
+        }
+      : u
   );
+  if (globalSession && globalSession.portal === 'admin' && globalSession.userId === id) {
+    const nextUsername =
+      typeof updates.username === 'string' && updates.username.trim()
+        ? updates.username.trim()
+        : globalSession.username;
+    const nextFullName =
+      typeof updates.fullName === 'string' && updates.fullName.trim()
+        ? updates.fullName.trim()
+        : globalSession.fullName || nextUsername;
+    globalSession = {
+      ...globalSession,
+      username: nextUsername,
+      fullName: nextFullName,
+    };
+    globalState.currentUser = {
+      ...globalState.currentUser,
+      username: nextUsername,
+      fullName: nextFullName,
+    };
+  }
   notify();
-  void mutateServer('updateAdminUser', { id, updates });
+  return mutateServer('updateAdminUser', { id, updates });
 };
 
 const deleteAdminUser = (id: string) => {

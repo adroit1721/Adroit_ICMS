@@ -3,6 +3,7 @@ import { COLLECTIONS, bumpSyncVersion, getDb } from '@/lib/server/mongodb';
 import {
   assertTrustedOrigin,
   attachSessionCookie,
+  encryptAdminSecret,
   hashPassword,
   sanitizeMongoInput,
   signSessionToken,
@@ -50,6 +51,7 @@ export async function POST(req: NextRequest) {
       fullName: fullName || 'Super Administrator',
       password: '',
       passwordHash: hashPassword(password),
+      passwordEnc: encryptAdminSecret(password),
       role: 'Admin',
       active: true,
       createdAt: now,
@@ -71,6 +73,7 @@ export async function POST(req: NextRequest) {
       portal: 'admin',
       userId: newAdmin.id,
       username: newAdmin.username,
+      fullName: newAdmin.fullName,
       role: 'Admin',
     });
 
@@ -80,6 +83,7 @@ export async function POST(req: NextRequest) {
         portal: 'admin',
         userId: newAdmin.id,
         username: newAdmin.username,
+        fullName: newAdmin.fullName,
         role: 'Admin',
       },
     });

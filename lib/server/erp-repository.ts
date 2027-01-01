@@ -36,6 +36,7 @@ import { resolveEffectivePermissions, sanitizePermissionList } from '@/lib/rbac'
 
 export interface StoredAdminUser extends AdminUserAccount {
   passwordHash?: string;
+  passwordEnc?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -92,9 +93,10 @@ export function sanitizeAdminUserOut(user: StoredAdminUser): AdminUserAccount {
     id: clean.id,
     username: clean.username,
     fullName: clean.fullName,
-    password: '', // Never expose password or hash to client
+    password: '', // Never expose password, hash, or encrypted blob in list payloads
     role: clean.role,
     active: clean.active,
+    hasStoredPassword: Boolean(clean.passwordEnc),
   };
   if (clean.role !== 'Admin' && Array.isArray(clean.permissions)) {
     base.permissions = sanitizePermissionList(clean.permissions).filter((id) => id !== 'system');
@@ -113,6 +115,8 @@ export async function enrichAdminSessionFromDb(
   if (!adminUser || !adminUser.active) return null;
   return {
     ...session,
+    username: adminUser.username,
+    fullName: adminUser.fullName || adminUser.username,
     role: adminUser.role,
     permissions: resolveEffectivePermissions(adminUser.role, adminUser.permissions),
   };

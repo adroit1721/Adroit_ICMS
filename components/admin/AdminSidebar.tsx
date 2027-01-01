@@ -88,24 +88,21 @@ export default function AdminSidebar({
         } ${desktopCollapsed ? 'lg:-translate-x-full' : 'lg:translate-x-0'}`}
       >
         <div className="flex flex-col">
-          {/* Header Institution Crest & Brand */}
-          <div className="px-5 mb-4 flex items-center justify-between gap-2">
+          {/* Header Institution Logo & ERP Suite Brand */}
+          <div className="px-5 mb-5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
-              <BrandCrest
-                crestUrl={crestUrl}
-                schoolName={state.cmsConfig.schoolName}
-                className="h-8 w-auto object-contain shrink-0"
-                fallbackClassName="w-8 h-8 rounded-lg bg-primary-fixed/50 text-primary-container flex items-center justify-center shrink-0"
-                fallbackIconClassName="w-4 h-4"
-              />
-              <div className="flex flex-col min-w-0">
-                <span className="font-headline-sm text-sm text-on-surface tracking-tight leading-none font-bold truncate">
-                  {state.cmsConfig.schoolName}
-                </span>
-                <span className="font-label-sm text-label-sm uppercase tracking-wider text-primary-container font-semibold mt-1">
-                  ERP Suite
-                </span>
+              <div className="w-9 h-9 rounded-xl bg-white border border-outline-variant/25 shadow-xs flex items-center justify-center overflow-hidden p-1 shrink-0">
+                <BrandCrest
+                  crestUrl={crestUrl}
+                  schoolName={state.cmsConfig.schoolName}
+                  className="w-full h-full object-contain"
+                  fallbackClassName="w-full h-full rounded-lg bg-primary-fixed/50 text-primary-container flex items-center justify-center"
+                  fallbackIconClassName="w-4 h-4"
+                />
               </div>
+              <span className="font-headline-sm text-xs uppercase tracking-[0.14em] text-primary-container font-extrabold truncate">
+                ERP Suite
+              </span>
             </div>
             {onToggleDesktopCollapse && (
               <button

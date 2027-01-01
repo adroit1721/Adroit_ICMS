@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { Eye, EyeOff, Loader2, Pencil } from 'lucide-react';
 import { useERPStore } from '@/lib/store';
 import { AdminUserAccount, InstituteRules } from '@/lib/types';
 import {
@@ -76,7 +77,18 @@ export default function SystemTab() {
   const [editAccessPerms, setEditAccessPerms] = useState<AdminTabId[]>([]);
   const [editingPassId, setEditingPassId] = useState<string | null>(null);
   const [tempPass, setTempPass] = useState('');
+  const [showInlinePass, setShowInlinePass] = useState(false);
+  const [showNewPass, setShowNewPass] = useState(false);
+  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, string>>({});
+  const [revealingUserId, setRevealingUserId] = useState<string | null>(null);
+  const [editingProfileUser, setEditingProfileUser] = useState<AdminUserAccount | null>(null);
+  const [editProfileFullName, setEditProfileFullName] = useState('');
+  const [editProfileUsername, setEditProfileUsername] = useState('');
+  const [editProfilePassword, setEditProfilePassword] = useState('');
+  const [showEditProfilePass, setShowEditProfilePass] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedbackTone, setFeedbackTone] = useState<'ok' | 'error'>('ok');
 
   const [health, setHealth] = useState<HealthDiagnostics | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
@@ -86,9 +98,113 @@ export default function SystemTab() {
   const [resettingDb, setResettingDb] = useState(false);
   const [copiedEnvTemplate, setCopiedEnvTemplate] = useState(false);
 
-  const showNotice = (msg: string) => {
+  const showNotice = (msg: string, tone: 'ok' | 'error' = 'ok') => {
+    setFeedbackTone(tone);
     setFeedback(msg);
-    setTimeout(() => setFeedback(null), 4000);
+    setTimeout(() => setFeedback(null), 5000);
+  };
+
+  useEffect(() => {
+    return () => {
+      setRevealedPasswords({});
+    };
+  }, []);
+
+  const handleToggleRevealPassword = async (u: AdminUserAccount) => {
+    if (Object.prototype.hasOwnProperty.call(revealedPasswords, u.id)) {
+      setRevealedPasswords((prev) => {
+        const next = { ...prev };
+        delete next[u.id];
+        return next;
+      });
+      return;
+    }
+    setRevealingUserId(u.id);
+    try {
+      const res = await fetch('/api/admin/users/reveal-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'erp-client',
+        },
+        body: JSON.stringify({ userId: u.id }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.password) {
+        showNotice(
+          json.error ||
+            'No viewable password saved yet. Click Edit Profile or Change Password once to save it securely.',
+          'error'
+        );
+        return;
+      }
+      setRevealedPasswords((prev) => ({ ...prev, [u.id]: String(json.password) }));
+    } catch {
+      showNotice('Network error while loading password.', 'error');
+    } finally {
+      setRevealingUserId(null);
+    }
+  };
+
+  const openEditProfile = (u: AdminUserAccount) => {
+    setEditingProfileUser(u);
+    setEditProfileFullName(u.fullName || '');
+    setEditProfileUsername(u.username || '');
+    setEditProfilePassword('');
+    setShowEditProfilePass(false);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProfileUser) return;
+    const cleanFullName = editProfileFullName.trim();
+    const cleanUsername = editProfileUsername.trim();
+    const cleanPassword = editProfilePassword.trim();
+    if (!cleanFullName || !cleanUsername) {
+      showNotice('Staff Name and Login User ID are required.', 'error');
+      return;
+    }
+    if (cleanPassword && cleanPassword.length < 4) {
+      showNotice('New password must be at least 4 characters.', 'error');
+      return;
+    }
+    if (
+      adminUsers.some(
+        (other) =>
+          other.id !== editingProfileUser.id &&
+          other.username.toLowerCase() === cleanUsername.toLowerCase()
+      )
+    ) {
+      showNotice(`Username "${cleanUsername}" is already in use.`, 'error');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const updates: Partial<AdminUserAccount> = {
+        fullName: cleanFullName,
+        username: cleanUsername,
+        ...(cleanPassword ? { password: cleanPassword } : {}),
+      };
+      const res = await updateAdminUser(editingProfileUser.id, updates);
+      if (res && res.ok === false) {
+        showNotice(res.error || 'Could not update account details.', 'error');
+        await refreshFromServer();
+        return;
+      }
+      if (cleanPassword) {
+        setRevealedPasswords((prev) => {
+          const next = { ...prev };
+          delete next[editingProfileUser.id];
+          return next;
+        });
+      }
+      setEditingProfileUser(null);
+      setEditProfilePassword('');
+      showNotice(`Updated profile for "${cleanFullName}".`);
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   const fetchHealth = useCallback(async () => {
@@ -149,6 +265,7 @@ export default function SystemTab() {
     setNewUsername('');
     setNewFullName('');
     setNewPassword('');
+    setShowNewPass(false);
     setNewRole('Institute Manager');
     setNewPermissions([...DEFAULT_ROLE_PERMISSIONS['Institute Manager']]);
     setShowAddUser(false);
@@ -279,8 +396,16 @@ export default function SystemTab() {
       </div>
 
       {feedback && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center gap-2">
-          <span className="material-symbols-outlined text-[18px]">check_circle</span>
+        <div
+          className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+            feedbackTone === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}
+        >
+          <span className="material-symbols-outlined text-[18px]">
+            {feedbackTone === 'error' ? 'error' : 'check_circle'}
+          </span>
           <span>{feedback}</span>
         </div>
       )}
@@ -675,22 +800,48 @@ export default function SystemTab() {
                     <td className="py-3.5 px-4 font-mono">
                       {editingPassId === u.id ? (
                         <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={tempPass}
-                            onChange={(e) => setTempPass(e.target.value)}
-                            placeholder="New password"
-                            className="w-28 px-2 py-1 rounded border border-outline-variant/40 text-xs"
-                          />
+                          <div className="relative flex items-center">
+                            <input
+                              type={showInlinePass ? 'text' : 'password'}
+                              value={tempPass}
+                              onChange={(e) => setTempPass(e.target.value)}
+                              placeholder="New password"
+                              className="w-32 pl-2 pr-7 py-1 rounded border border-outline-variant/40 text-xs bg-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowInlinePass((p) => !p)}
+                              aria-label={showInlinePass ? 'Hide password' : 'Show password'}
+                              title={showInlinePass ? 'Hide password' : 'Show password'}
+                              className="absolute right-1.5 p-0.5 text-on-surface-variant hover:text-on-surface cursor-pointer"
+                            >
+                              {showInlinePass ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
                           <button
                             type="button"
-                            onClick={() => {
-                              if (tempPass.trim()) {
-                                updateAdminUser(u.id, { password: tempPass.trim() });
-                                showNotice(`Updated password for "${u.username}".`);
+                            onClick={async () => {
+                              const nextPass = tempPass.trim();
+                              if (nextPass) {
+                                const res = await updateAdminUser(u.id, { password: nextPass });
+                                if (res && res.ok === false) {
+                                  showNotice(res.error || 'Could not update password.', 'error');
+                                } else {
+                                  setRevealedPasswords((prev) => {
+                                    const next = { ...prev };
+                                    delete next[u.id];
+                                    return next;
+                                  });
+                                  showNotice(`Updated password for "${u.username}".`);
+                                }
                               }
                               setEditingPassId(null);
                               setTempPass('');
+                              setShowInlinePass(false);
                             }}
                             className="px-2 py-1 rounded bg-emerald-600 text-white font-bold cursor-pointer"
                           >
@@ -701,6 +852,7 @@ export default function SystemTab() {
                             onClick={() => {
                               setEditingPassId(null);
                               setTempPass('');
+                              setShowInlinePass(false);
                             }}
                             className="px-2 py-1 rounded bg-surface-container text-on-surface-variant font-semibold cursor-pointer"
                           >
@@ -708,7 +860,41 @@ export default function SystemTab() {
                           </button>
                         </div>
                       ) : (
-                        <span className="text-on-surface-variant">••••••••</span>
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="text-on-surface-variant select-text">
+                            {Object.prototype.hasOwnProperty.call(revealedPasswords, u.id)
+                              ? revealedPasswords[u.id]
+                              : '••••••••'}
+                          </span>
+                          {authSession?.role === 'Admin' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleRevealPassword(u)}
+                              disabled={revealingUserId === u.id}
+                              title={
+                                Object.prototype.hasOwnProperty.call(revealedPasswords, u.id)
+                                  ? 'Hide password'
+                                  : u.hasStoredPassword
+                                  ? 'Show saved password'
+                                  : 'Password saved before vault was enabled — edit or sign in once to reveal'
+                              }
+                              aria-label={
+                                Object.prototype.hasOwnProperty.call(revealedPasswords, u.id)
+                                  ? `Hide password for ${u.username}`
+                                  : `Show password for ${u.username}`
+                              }
+                              className="p-1 rounded-md hover:bg-surface-container text-on-surface-variant hover:text-primary-container cursor-pointer disabled:opacity-50"
+                            >
+                              {revealingUserId === u.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : Object.prototype.hasOwnProperty.call(revealedPasswords, u.id) ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="py-3.5 px-4">
@@ -722,7 +908,7 @@ export default function SystemTab() {
                         }
                         onClick={() => {
                           if (isLastActiveAdmin) return;
-                          updateAdminUser(u.id, { active: !u.active });
+                          void updateAdminUser(u.id, { active: !u.active });
                         }}
                         className={`font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                           u.active ? 'text-emerald-800' : 'text-red-700'
@@ -732,6 +918,14 @@ export default function SystemTab() {
                       </button>
                     </td>
                     <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => openEditProfile(u)}
+                        className="px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-surface-container border border-outline-variant/25 text-on-surface font-semibold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Edit</span>
+                      </button>
                       {!isLastActiveAdmin && (
                         <button
                           type="button"
@@ -746,6 +940,7 @@ export default function SystemTab() {
                         onClick={() => {
                           setEditingPassId(u.id);
                           setTempPass('');
+                          setShowInlinePass(false);
                         }}
                         className="px-2.5 py-1 rounded-lg bg-surface-container hover:bg-surface-container-high font-semibold cursor-pointer"
                       >
@@ -856,15 +1051,25 @@ export default function SystemTab() {
               )}
               <div>
                 <label className="block font-semibold mb-1">Password *</label>
-                <input
-                  type="text"
-                  required
-                  minLength={6}
-                  placeholder="Minimum 6 characters"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    type={showNewPass ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    placeholder="Minimum 6 characters"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="w-full pl-3 pr-9 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPass((p) => !p)}
+                    aria-label={showNewPass ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 p-1 text-on-surface-variant hover:text-on-surface cursor-pointer"
+                  >
+                    {showNewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setShowAddUser(false)} className="px-4 py-2 rounded-xl cursor-pointer">
@@ -991,6 +1196,101 @@ export default function SystemTab() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Staff Profile / Admin Self-Edit Modal */}
+      {editingProfileUser && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-outline-variant/20 pb-3">
+              <div>
+                <h3 className="text-base font-bold">
+                  {editingProfileUser.id === authSession?.userId
+                    ? 'Edit My Account Profile'
+                    : 'Edit Staff Account'}
+                </h3>
+                <p className="text-[11px] text-on-surface-variant">
+                  Changes sync instantly to the header profile badge and login credentials.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingProfileUser(null)}
+                className="p-1 cursor-pointer"
+                aria-label="Close"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+            <form onSubmit={handleSaveProfile} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold mb-1">Staff Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={editProfileFullName}
+                  onChange={(e) => setEditProfileFullName(e.target.value)}
+                  placeholder="e.g. Md. Karimul Haque"
+                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Login User ID *</label>
+                <input
+                  type="text"
+                  required
+                  value={editProfileUsername}
+                  onChange={(e) => setEditProfileUsername(e.target.value)}
+                  placeholder="e.g. admin"
+                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">
+                  New Password <span className="font-normal text-on-surface-variant">(optional — leave blank to keep current)</span>
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    type={showEditProfilePass ? 'text' : 'password'}
+                    minLength={4}
+                    value={editProfilePassword}
+                    onChange={(e) => setEditProfilePassword(e.target.value)}
+                    placeholder="Leave blank to keep existing password"
+                    className="w-full pl-3 pr-9 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowEditProfilePass((p) => !p)}
+                    aria-label={showEditProfilePass ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 p-1 text-on-surface-variant hover:text-on-surface cursor-pointer"
+                  >
+                    {showEditProfilePass ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingProfileUser(null)}
+                  className="px-4 py-2 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProfile}
+                  className="px-5 py-2 rounded-xl bg-primary-container text-on-primary font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {savingProfile ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

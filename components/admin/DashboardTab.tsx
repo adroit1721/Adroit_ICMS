@@ -20,6 +20,7 @@ function DashboardTabInner({ setActiveTab }: DashboardTabProps) {
   const {
     state,
     authSession,
+    shellCounts,
     toggleAdmissionBadge,
     toggleResultsBadge,
     toggleEmergencyAlert,
@@ -34,8 +35,13 @@ function DashboardTabInner({ setActiveTab }: DashboardTabProps) {
   const [alertText, setAlertText] = useState(cmsConfig.emergencyAlertText || '');
   const [openStatusMenuId, setOpenStatusMenuId] = useState<string | null>(null);
 
-  const totalInvoiced = invoices.reduce((sum, i) => sum + i.totalPayable, 0);
-  const totalCollected = invoices.reduce((sum, i) => sum + i.paidAmount, 0);
+  const hasLoadedInvoices = invoices.length > 0;
+  const totalInvoiced = hasLoadedInvoices
+    ? invoices.reduce((sum, i) => sum + i.totalPayable, 0)
+    : shellCounts.totalInvoiced;
+  const totalCollected = hasLoadedInvoices
+    ? invoices.reduce((sum, i) => sum + i.paidAmount, 0)
+    : shellCounts.totalCollected;
   const collectionPct =
     totalInvoiced > 0 ? ((totalCollected / totalInvoiced) * 100).toFixed(1) : '0.0';
   const todayLabel = new Date().toLocaleDateString('en-US', {
@@ -67,15 +73,39 @@ function DashboardTabInner({ setActiveTab }: DashboardTabProps) {
   }
 
   const welcomeAdminName =
-    authSession?.username || currentUser?.username || cmsConfig?.principalName || 'Administrator';
+    currentUser?.fullName ||
+    authSession?.fullName ||
+    authSession?.username ||
+    currentUser?.username ||
+    'Administrator';
 
-  // Exact real-time counts from current directory
-  const activeStudentsCount = students.filter((s) => s.status === 'Active').length;
-  const alumniStudentsCount = students.filter((s) => s.status === 'Alumni').length;
-  const teachingStaffCount = teachers.filter((t) => isTeachingStaff(t)).length;
-  const supportStaffCount = teachers.length - teachingStaffCount;
-  const pendingAdmissionsCount = admissions.filter((a) => a.status === 'Pending' || a.status === 'Under Review').length;
-  const admittedCount = admissions.filter((a) => a.status === 'Admitted').length;
+  // Use lightweight server summary counts immediately, seamlessly matching full directory once hydrated
+  const hasStudents = students.length > 0;
+  const totalStudentsCount = hasStudents ? students.length : shellCounts.totalStudents;
+  const activeStudentsCount = hasStudents
+    ? students.filter((s) => s.status === 'Active').length
+    : shellCounts.activeStudents;
+  const alumniStudentsCount = hasStudents
+    ? students.filter((s) => s.status === 'Alumni').length
+    : shellCounts.alumniStudents;
+
+  const hasTeachers = teachers.length > 0;
+  const totalTeachersCount = hasTeachers ? teachers.length : shellCounts.totalTeachers;
+  const teachingStaffCount = hasTeachers
+    ? teachers.filter((t) => isTeachingStaff(t)).length
+    : shellCounts.teachingStaff;
+  const supportStaffCount = hasTeachers
+    ? teachers.length - teachingStaffCount
+    : shellCounts.supportStaff;
+
+  const hasAdmissions = admissions.length > 0;
+  const totalAdmissionsCount = hasAdmissions ? admissions.length : shellCounts.totalAdmissions;
+  const pendingAdmissionsCount = hasAdmissions
+    ? admissions.filter((a) => a.status === 'Pending' || a.status === 'Under Review').length
+    : shellCounts.pendingAdmissions;
+  const admittedCount = hasAdmissions
+    ? admissions.filter((a) => a.status === 'Admitted').length
+    : shellCounts.admittedAdmissions;
 
   const handleSyncCache = () => {
     setIsSyncing(true);
@@ -146,7 +176,7 @@ function DashboardTabInner({ setActiveTab }: DashboardTabProps) {
               </span>
               <div className="flex items-baseline gap-2 mt-2">
                 <span className="text-3xl sm:text-4xl font-extrabold text-on-surface tracking-tight">
-                  {students.length}
+                  {totalStudentsCount}
                 </span>
               </div>
             </div>
@@ -174,7 +204,7 @@ function DashboardTabInner({ setActiveTab }: DashboardTabProps) {
               </span>
               <div className="flex items-baseline gap-2 mt-2">
                 <span className="text-3xl sm:text-4xl font-extrabold text-on-surface tracking-tight">
-                  {teachers.length}
+                  {totalTeachersCount}
                 </span>
               </div>
             </div>
@@ -202,7 +232,7 @@ function DashboardTabInner({ setActiveTab }: DashboardTabProps) {
               </span>
               <div className="flex items-baseline gap-2 mt-2">
                 <span className="text-3xl sm:text-4xl font-extrabold text-on-surface tracking-tight">
-                  {admissions.length}
+                  {totalAdmissionsCount}
                 </span>
               </div>
             </div>

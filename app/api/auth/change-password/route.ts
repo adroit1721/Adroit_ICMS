@@ -3,6 +3,7 @@ import { COLLECTIONS, bumpSyncVersion, getDb } from '@/lib/server/mongodb';
 import {
   assertTrustedOrigin,
   encryptAdminPin,
+  encryptAdminSecret,
   getSessionFromRequest,
   hashPassword,
   sanitizeMongoInput,
@@ -117,7 +118,14 @@ export async function POST(req: NextRequest) {
     }
     await adminCol.updateOne(
       { id: adm.id },
-      { $set: { passwordHash: hashPassword(newPassword), password: '', updatedAt: now } }
+      {
+        $set: {
+          passwordHash: hashPassword(newPassword),
+          passwordEnc: encryptAdminSecret(newPassword),
+          password: '',
+          updatedAt: now,
+        },
+      }
     );
     await bumpSyncVersion(db, 'admin_users');
     await writeAuditLog(db, {

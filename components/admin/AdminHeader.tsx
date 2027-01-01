@@ -27,7 +27,7 @@ export default function AdminHeader({
   onToggleDesktopSidebar,
   onNavigateTab,
 }: AdminHeaderProps) {
-  const { state } = useERPStore();
+  const { state, authSession, shellCounts } = useERPStore();
   const [showNotif, setShowNotif] = useState(false);
 
   const canSee = (tab: AdminTab) => !allowedTabs || allowedTabs.includes(tab);
@@ -38,7 +38,9 @@ export default function AdminHeader({
   const hasAnyNotif = canAdmissions || canStudents || canBilling;
 
   const pendingAdmissions = canAdmissions
-    ? state.admissions.filter((a) => a.status !== 'Admitted').length
+    ? state.admissions.length > 0
+      ? state.admissions.filter((a) => a.status !== 'Admitted').length
+      : shellCounts.pendingAdmissions
     : 0;
   const pendingUpdates = canStudents
     ? state.students.filter((s) => s.updateRequestStatus === 'Pending').length
@@ -46,6 +48,17 @@ export default function AdminHeader({
   const unpaidInvoices = canBilling
     ? state.invoices.filter((i) => i.status !== 'Paid').length
     : 0;
+
+  const displayStaffName =
+    state.currentUser.fullName ||
+    authSession?.fullName ||
+    state.currentUser.username ||
+    authSession?.username ||
+    'Administrator';
+  const displayRoleLabel =
+    (state.currentUser.role || authSession?.role) === 'Admin'
+      ? 'Super Admin'
+      : state.currentUser.role || authSession?.role || 'Staff';
 
   return (
     <header
@@ -178,12 +191,12 @@ export default function AdminHeader({
               fallbackIconClassName="w-4 h-4"
             />
           </div>
-          <div className="hidden md:flex flex-col text-left">
-            <span className="font-title-md text-title-md text-on-surface leading-tight text-sm font-semibold">
-              {state.currentUser.username || state.cmsConfig.schoolName || 'Admin'}
+          <div className="hidden md:flex flex-col text-left max-w-[180px]">
+            <span className="font-title-md text-title-md text-on-surface leading-tight text-sm font-bold truncate">
+              {displayStaffName}
             </span>
-            <span className="font-label-sm text-label-sm text-on-surface-variant font-medium leading-tight text-[11px]">
-              {state.currentUser.role || 'Administrator'}
+            <span className="font-label-sm text-label-sm text-on-surface-variant font-medium leading-tight text-[11px] truncate">
+              {displayRoleLabel}
             </span>
           </div>
         </div>
