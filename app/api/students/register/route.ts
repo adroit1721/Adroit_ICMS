@@ -27,9 +27,9 @@ export async function GET(req: NextRequest) {
     const graduatedYear = (searchParams.get('graduatedYear') || '').trim();
     const view = (searchParams.get('view') || 'active').trim();
 
-    if (view !== 'alumni' && view !== 'tc' && !className) {
+    if (view !== 'alumni' && view !== 'tc' && !className && !batchCycle) {
       return NextResponse.json(
-        { error: 'Class selection is required before loading the student register.' },
+        { error: 'Please select an Academic Year / Session or Class before searching.' },
         { status: 400 }
       );
     }
@@ -42,7 +42,10 @@ export async function GET(req: NextRequest) {
         ? { status: { $in: ['Alumni', 'Graduated'] } }
         : view === 'tc'
           ? { status: 'Transferred', ...(className ? { className } : {}) }
-          : { status: { $nin: ['Alumni', 'Graduated', 'Transferred'] }, className };
+          : {
+              status: { $nin: ['Alumni', 'Graduated', 'Transferred'] },
+              ...(className && className.toLowerCase() !== 'all' ? { className } : {}),
+            };
 
     if (group && group.toLowerCase() !== 'all') {
       query.group = group === 'General' ? { $in: ['General', ''] } : group;
@@ -63,18 +66,41 @@ export async function GET(req: NextRequest) {
       query.graduatedYear = graduatedYear;
     }
 
+    const hasSpecificClass = Boolean(className && className.toLowerCase() !== 'all');
+
     if (view !== 'alumni' && view !== 'tc' && batchCycle && batchCycle.toLowerCase() !== 'all') {
       const [settings, clsObj] = await Promise.all([
         ensureSettingsDoc(db),
-        db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).findOne({ name: className }),
+        hasSpecificClass
+          ? db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).findOne({ name: className })
+          : Promise.resolve(null),
       ]);
-      const defaultCycle = resolveDefaultBatchCycle(className, settings.instituteRules, clsObj || undefined);
       const normReq = normalizeCycleDashes(batchCycle);
-      const normDef = normalizeCycleDashes(defaultCycle);
       const cycleVariants = Array.from(
         new Set([batchCycle, normReq, normReq.replace(/-/g, '–')])
       );
-      if (normReq === normDef) {
+
+      let matchesActiveDefault = false;
+      if (hasSpecificClass) {
+        const defaultCycle = resolveDefaultBatchCycle(
+          className,
+          settings.instituteRules,
+          clsObj || undefined
+        );
+        matchesActiveDefault = normReq === normalizeCycleDashes(defaultCycle);
+      } else {
+        const activeCycles = [
+          settings.instituteRules.activeAcademicYear,
+          settings.instituteRules.activeCollegeSession,
+          settings.instituteRules.hscYear1Session,
+          settings.instituteRules.hscYear2Session,
+        ]
+          .map((v) => (v ? normalizeCycleDashes(v) : ''))
+          .filter(Boolean);
+        matchesActiveDefault = activeCycles.includes(normReq);
+      }
+
+      if (matchesActiveDefault) {
         query.$or = [
           { batchCycle: { $in: cycleVariants } },
           { batchCycle: { $exists: false } },
@@ -98,7 +124,11 @@ export async function GET(req: NextRequest) {
         col.countDocuments(query),
         col
           .find(query)
-          .sort({ rollNumber: 1, fullName: 1 })
+          .sort(
+            hasSpecificClass
+              ? { rollNumber: 1, fullName: 1 }
+              : { className: 1, sectionName: 1, rollNumber: 1, fullName: 1 }
+          )
           .skip((page - 1) * limit)
           .limit(limit)
           .toArray(),
@@ -117,6 +147,30 @@ export async function GET(req: NextRequest) {
 
     const docs = await col.find(query).sort({ rollNumber: 1, fullName: 1 }).toArray();
 
+    // Sort multi-class results nicely by configured Academic Class order, then section & roll
+    if (!hasSpecificClass && docs.length > 1) {
+      const allClasses = await db
+        .collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES)
+        .find({}, { projection: { name: 1, order: 1 } })
+        .toArray();
+      const classOrder = new Map<string, number>();
+      for (const c of allClasses) {
+        classOrder.set(c.name.trim().toLowerCase(), typeof c.order === 'number' ? c.order : 999);
+      }
+      docs.sort((a, b) => {
+        const oa = classOrder.get((a.className || '').trim().toLowerCase()) ?? 999;
+        const ob = classOrder.get((b.className || '').trim().toLowerCase()) ?? 999;
+        if (oa !== ob) return oa - ob;
+        const clsCmp = (a.className || '').localeCompare(b.className || '');
+        if (clsCmp !== 0) return clsCmp;
+        const secCmp = (a.sectionName || '').localeCompare(b.sectionName || '');
+        if (secCmp !== 0) return secCmp;
+        const rollDiff = (Number(a.rollNumber) || 0) - (Number(b.rollNumber) || 0);
+        if (rollDiff !== 0) return rollDiff;
+        return (a.fullName || '').localeCompare(b.fullName || '');
+      });
+    }
+
     return NextResponse.json({
       ok: true,
       count: docs.length,
@@ -125,7 +179,7 @@ export async function GET(req: NextRequest) {
     });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to load student register' },
+      { error: err instanceof Error ? err.message : 'Failed to load student register.' },
       { status: 500 }
     );
   }

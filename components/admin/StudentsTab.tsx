@@ -138,6 +138,15 @@ function StudentsTabInner() {
   const [loadingDirectory, setLoadingDirectory] = useState(false);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [queryNonce, setQueryNonce] = useState(0);
+  const [committedCohortQuery, setCommittedCohortQuery] = useState<{
+    batchCycle: string;
+    className: string;
+    group: string;
+    sectionName: string;
+    shift: string;
+  } | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const PAGE_SIZE = 50;
   const [pendingApprovalsBadgeCount, setPendingApprovalsBadgeCount] = useState<number | null>(null);
   const requestSeqRef = useRef(0);
 
@@ -299,17 +308,36 @@ function StudentsTabInner() {
   const classHasSections = selectedClassObj
     ? selectedClassObj.hasSections !== false && !isSingleBatchCohort(availableSections)
     : false;
+  const instituteShifts: ShiftType[] = instituteRules.enabledShifts?.length
+    ? instituteRules.enabledShifts
+    : ['Morning'];
   const activeShifts = getActiveShiftsForClass(selectedClassObj, instituteRules.enabledShifts);
-  const autoShift = activeShifts[0] || '';
+  const autoShift = activeShifts[0] || instituteShifts[0] || '';
   const hasMultipleShifts = activeShifts.length > 1;
+  const showShiftFilter =
+    instituteShifts.length > 1 || (Boolean(filterClass) && hasMultipleShifts);
 
-  const isCohortQueryReady = Boolean(
-    filterSession &&
-      filterClass &&
-      (!classHasGroups || filterGroup) &&
-      (!classHasSections || filterSection) &&
-      (!hasMultipleShifts || filterShift)
-  );
+  const isCohortQueryReady = Boolean(filterSession || filterClass);
+
+  const runCohortSearch = () => {
+    if (!filterSession && !filterClass) {
+      showToast('Please select an Academic Year / Session first.');
+      return;
+    }
+    setActiveQuickQuery('');
+    setQuickSearchInput('');
+    setSearchTerm('');
+    setSelectedIds([]);
+    setCurrentPage(1);
+    setCommittedCohortQuery({
+      batchCycle: filterSession,
+      className: filterClass,
+      group: filterClass && classHasGroups ? filterGroup : filterGroup && filterGroup !== 'all' ? filterGroup : '',
+      sectionName: filterClass && classHasSections ? filterSection : '',
+      shift: showShiftFilter ? filterShift : '',
+    });
+    setQueryNonce((n) => n + 1);
+  };
 
   const runQuickSearch = async (rawQuery: string) => {
     const trimmed = rawQuery.trim();
@@ -321,6 +349,8 @@ function StudentsTabInner() {
     }
     const seq = ++requestSeqRef.current;
     setActiveQuickQuery(trimmed);
+    setCommittedCohortQuery(null);
+    setCurrentPage(1);
     setLoadingDirectory(true);
     setDirectoryError(null);
     setSelectedIds([]);
@@ -409,7 +439,7 @@ function StudentsTabInner() {
       return;
     }
 
-    if (registerView === 'active' && !isCohortQueryReady) {
+    if (registerView === 'active' && !committedCohortQuery) {
       requestSeqRef.current += 1;
       return;
     }
@@ -419,20 +449,21 @@ function StudentsTabInner() {
 
     const params = new URLSearchParams();
     params.set('view', registerView);
-    if (registerView === 'active') {
-      if (filterSession) {
-        params.set('batchCycle', filterSession);
+    if (registerView === 'active' && committedCohortQuery) {
+      if (committedCohortQuery.batchCycle) {
+        params.set('batchCycle', committedCohortQuery.batchCycle);
       }
-      params.set('className', filterClass);
-      if (classHasGroups && filterGroup) {
-        params.set('group', filterGroup);
+      if (committedCohortQuery.className && committedCohortQuery.className !== 'all') {
+        params.set('className', committedCohortQuery.className);
       }
-      if (classHasSections && filterSection) {
-        params.set('sectionName', filterSection);
+      if (committedCohortQuery.group && committedCohortQuery.group !== 'all') {
+        params.set('group', committedCohortQuery.group);
       }
-      const resolvedShift = hasMultipleShifts ? filterShift : autoShift;
-      if (resolvedShift) {
-        params.set('shift', resolvedShift);
+      if (committedCohortQuery.sectionName && committedCohortQuery.sectionName !== 'all') {
+        params.set('sectionName', committedCohortQuery.sectionName);
+      }
+      if (committedCohortQuery.shift && committedCohortQuery.shift !== 'all') {
+        params.set('shift', committedCohortQuery.shift);
       }
     } else if (registerView === 'alumni') {
       if (filterGroup && filterGroup !== 'all') {
@@ -464,6 +495,7 @@ function StudentsTabInner() {
         }
         if (seq !== requestSeqRef.current) return;
         setQueriedStudents(Array.isArray(data.students) ? data.students : []);
+        setCurrentPage(1);
         setSelectedIds([]);
       } catch (err) {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
@@ -483,19 +515,12 @@ function StudentsTabInner() {
     };
   }, [
     registerView,
-    isCohortQueryReady,
-    filterSession,
-    filterClass,
-    filterGroup,
-    filterSection,
-    filterShift,
-    classHasGroups,
-    classHasSections,
-    hasMultipleShifts,
-    autoShift,
+    committedCohortQuery,
     activeQuickQuery,
     queryNonce,
     filterGradYear,
+    filterGroup,
+    filterClass,
   ]);
 
   const handleSessionFilterChange = (nextSession: string) => {
@@ -508,7 +533,7 @@ function StudentsTabInner() {
     setFilterGroup('');
     setFilterSection('');
     setFilterShift('');
-    setQueriedStudents([]);
+    setCurrentPage(1);
   };
 
   const handleClassFilterChange = (nextCls: string) => {
@@ -576,13 +601,15 @@ function StudentsTabInner() {
     setFilterShift('');
     setFilterReligion('all');
     setFilterGender('all');
+    setCommittedCohortQuery(null);
+    setCurrentPage(1);
     setSelectedIds([]);
     setQueriedStudents([]);
     setDirectoryError(null);
   };
 
   const hasLoadedActiveDirectory =
-    registerView === 'active' && (Boolean(activeQuickQuery) || isCohortQueryReady);
+    registerView === 'active' && (Boolean(activeQuickQuery) || Boolean(committedCohortQuery));
 
   const filteredStudents =
     registerView === 'active' && !hasLoadedActiveDirectory
@@ -615,6 +642,13 @@ function StudentsTabInner() {
             filterGender === 'all' || (s.gender || 'Male') === filterGender;
           return matchesSearch && matchesReligion && matchesGender;
         });
+
+  const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedStudents =
+    filteredStudents.length > PAGE_SIZE
+      ? filteredStudents.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
+      : filteredStudents;
 
   const openAddForm = () => {
     setEditingStudentId(null);
@@ -1451,9 +1485,10 @@ function StudentsTabInner() {
                   <button
                     type="submit"
                     disabled={!quickSearchInput.trim() || loadingDirectory}
-                    className="px-3.5 py-2 rounded-xl bg-secondary hover:bg-secondary/90 disabled:opacity-45 text-on-secondary text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-secondary hover:bg-secondary/90 disabled:opacity-45 text-on-secondary text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap"
                   >
-                    Find Student
+                    <Search className="w-3.5 h-3.5" />
+                    <span>Search</span>
                   </button>
                 </form>
 
@@ -1527,9 +1562,17 @@ function StudentsTabInner() {
                 </div>
               </div>
 
-              {/* Cascading 1. Session/Year -> 2. Class -> 3. Group -> 4. Section -> 5. Shift */}
-              <div className="pt-2.5 border-t border-outline-variant/15 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-                {/* 1. Session / Academic Year */}
+              {/* Hybrid Filter Row: 1. Academic Year * + Optional Class / Group / Section (+ Shift only when multi-shift) + Search Button */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runCohortSearch();
+                }}
+                className={`pt-2.5 border-t border-outline-variant/15 grid grid-cols-1 sm:grid-cols-2 ${
+                  showShiftFilter ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+                } gap-3 items-end text-xs`}
+              >
+                {/* 1. Session / Academic Year (Only required field) */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">
                     1. Academic Year *
@@ -1539,7 +1582,7 @@ function StudentsTabInner() {
                     onChange={(e) => handleSessionFilterChange(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-semibold"
                   >
-                    <option value="">-- Select Academic Year --</option>
+                    <option value="">-- Select Year / Session --</option>
                     {sessionOptions.map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}
@@ -1548,53 +1591,59 @@ function StudentsTabInner() {
                   </select>
                 </div>
 
-                {/* 2. Class */}
+                {/* 2. Class (Optional — defaults to All Classes) */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">
-                    2. Class *
+                    2. Class <span className="font-normal normal-case">(optional)</span>
                   </label>
-                  {!filterSession ? (
-                    <div className="px-3 py-2 rounded-xl bg-surface-container-low/60 border border-outline-variant/20 text-on-surface-variant/70">
-                      Select Session / Year first
-                    </div>
-                  ) : (
-                    <select
-                      value={filterClass}
-                      onChange={(e) => handleClassFilterChange(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-semibold"
-                    >
-                      <option value="">-- Select Class --</option>
-                      {sessionFilteredClasses.map((c) => (
-                        <option key={c.id} value={c.name}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <select
+                    value={filterClass}
+                    disabled={!filterSession}
+                    onChange={(e) => handleClassFilterChange(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-semibold disabled:opacity-60"
+                  >
+                    <option value="">All Classes</option>
+                    {sessionFilteredClasses.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
-                {/* 3. Group (Conditional on class.hasGroups) */}
+                {/* 3. Group (Optional) */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">
-                    3. Group {filterClass && classHasGroups ? '*' : ''}
+                    3. Group <span className="font-normal normal-case">(optional)</span>
                   </label>
                   {!filterClass ? (
-                    <div className="px-3 py-2 rounded-xl bg-surface-container-low/60 border border-outline-variant/20 text-on-surface-variant/70">
-                      Select Class first
-                    </div>
-                  ) : classHasGroups ? (
                     <select
-                      value={filterGroup}
-                      onChange={(e) => handleGroupFilterChange(e.target.value)}
+                      value={filterGroup || 'all'}
+                      onChange={(e) =>
+                        setFilterGroup(e.target.value === 'all' ? '' : e.target.value)
+                      }
                       className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-semibold"
                     >
-                      <option value="">-- Select Group --</option>
+                      <option value="all">All Groups</option>
+                      <option value="Science">Science</option>
+                      <option value="Humanities">Humanities</option>
+                      <option value="Business Studies">Business Studies</option>
+                      <option value="General">General</option>
+                    </select>
+                  ) : classHasGroups ? (
+                    <select
+                      value={filterGroup || 'all'}
+                      onChange={(e) =>
+                        handleGroupFilterChange(e.target.value === 'all' ? '' : e.target.value)
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-semibold"
+                    >
+                      <option value="all">All Groups</option>
                       {availableGroups.map((g) => (
                         <option key={g} value={g}>
                           {g}
                         </option>
                       ))}
-                      <option value="all">All Groups</option>
                     </select>
                   ) : (
                     <div className="px-3 py-2 rounded-xl bg-secondary-fixed/40 border border-outline-variant/25 font-semibold text-on-secondary-container">
@@ -1603,78 +1652,110 @@ function StudentsTabInner() {
                   )}
                 </div>
 
-                {/* 4. Section (Conditional on class.hasSections) */}
+                {/* 4. Section (Optional) */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">
-                    4. Section {filterClass && classHasSections ? '*' : ''}
+                    4. Section <span className="font-normal normal-case">(optional)</span>
                   </label>
                   {!filterClass ? (
-                    <div className="px-3 py-2 rounded-xl bg-surface-container-low/60 border border-outline-variant/20 text-on-surface-variant/70">
-                      Select Class first
-                    </div>
-                  ) : classHasGroups && !filterGroup ? (
-                    <div className="px-3 py-2 rounded-xl bg-surface-container-low/60 border border-outline-variant/20 text-on-surface-variant/70">
-                      Select Group first
+                    <div className="px-3 py-2 rounded-xl bg-surface-container-low/60 border border-outline-variant/20 text-on-surface-variant/80">
+                      All Sections
                     </div>
                   ) : classHasSections ? (
                     <select
-                      value={filterSection}
+                      value={filterSection || 'all'}
                       onChange={(e) => {
                         setActiveQuickQuery('');
                         setSelectedIds([]);
-                        setFilterSection(e.target.value);
+                        setFilterSection(e.target.value === 'all' ? '' : e.target.value);
                       }}
                       className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-semibold"
                     >
-                      <option value="">-- Select Section --</option>
+                      <option value="all">All Sections</option>
                       {availableSections.map((sec) => (
                         <option key={sec} value={sec}>
                           {sec === 'Common' ? 'Combined' : `Section ${sec}`}
                         </option>
                       ))}
-                      <option value="all">All Sections</option>
                     </select>
                   ) : (
                     <div className="px-3 py-2 rounded-xl bg-secondary-fixed/40 border border-outline-variant/25 font-semibold text-on-secondary-container">
-                      Combined (No Sections)
+                      Combined (Default)
                     </div>
                   )}
                 </div>
 
-                {/* 5. Shift (Auto-selected if 1 active shift) */}
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">
-                    5. Shift {filterClass && hasMultipleShifts ? '*' : ''}
-                  </label>
-                  {!filterClass ? (
-                    <div className="px-3 py-2 rounded-xl bg-surface-container-low/60 border border-outline-variant/20 text-on-surface-variant/70">
-                      Select Class first
-                    </div>
-                  ) : hasMultipleShifts ? (
+                {/* 5. Shift (ONLY rendered when institute has 2+ shifts configured) */}
+                {showShiftFilter && (
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">
+                      5. Shift <span className="font-normal normal-case">(optional)</span>
+                    </label>
                     <select
-                      value={filterShift}
+                      value={filterShift || 'all'}
                       onChange={(e) => {
                         setActiveQuickQuery('');
                         setSelectedIds([]);
-                        setFilterShift(e.target.value);
+                        setFilterShift(e.target.value === 'all' ? '' : e.target.value);
                       }}
                       className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-semibold"
                     >
-                      <option value="">-- Select Shift --</option>
-                      {activeShifts.map((sh) => (
+                      <option value="all">All Shifts</option>
+                      {(filterClass ? activeShifts : instituteShifts).map((sh) => (
                         <option key={sh} value={sh}>
                           {sh} Shift
                         </option>
                       ))}
-                      <option value="all">All Shifts</option>
                     </select>
-                  ) : (
-                    <div className="px-3 py-2 rounded-xl bg-secondary-fixed/40 border border-outline-variant/25 font-semibold text-on-secondary-container">
-                      {activeShifts[0] || 'Morning'} Shift (Auto)
-                    </div>
-                  )}
+                  </div>
+                )}
+
+                {/* Search Action Button */}
+                <div>
+                  <button
+                    type="submit"
+                    disabled={!isCohortQueryReady || loadingDirectory}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-primary-container hover:bg-primary disabled:opacity-45 disabled:cursor-not-allowed text-on-primary text-xs font-bold shadow-xs cursor-pointer transition-colors"
+                  >
+                    {loadingDirectory ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5" />
+                    )}
+                    <span>{loadingDirectory ? 'Searching...' : 'Search'}</span>
+                  </button>
                 </div>
-              </div>
+              </form>
+
+              {committedCohortQuery && !activeQuickQuery && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-primary-fixed/35 border border-primary-container/20 text-xs">
+                  <span className="font-semibold text-on-surface">
+                    Showing{' '}
+                    <span className="font-bold text-primary-container">
+                      {committedCohortQuery.batchCycle || 'All Years'}
+                    </span>
+                    {committedCohortQuery.className
+                      ? ` · ${committedCohortQuery.className}`
+                      : ' · All Classes'}
+                    {committedCohortQuery.group ? ` · ${committedCohortQuery.group}` : ''}
+                    {committedCohortQuery.sectionName
+                      ? ` · ${
+                          committedCohortQuery.sectionName === 'Common'
+                            ? 'Combined'
+                            : `Sec ${committedCohortQuery.sectionName}`
+                        }`
+                      : ''}
+                    {showShiftFilter && committedCohortQuery.shift
+                      ? ` · ${committedCohortQuery.shift} Shift`
+                      : ''}{' '}
+                    ({filteredStudents.length} students)
+                  </span>
+                  <span className="text-[11px] text-on-surface-variant">
+                    Click <strong>Split Export Register</strong> above to download all{' '}
+                    {filteredStudents.length} matching records in Excel.
+                  </span>
+                </div>
+              )}
 
               {activeQuickQuery && (
                 <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-secondary-fixed/40 border border-secondary/20 text-xs">
@@ -1705,21 +1786,43 @@ function StudentsTabInner() {
               )}
             </div>
           ) : registerView === 'tc' ? (
-            <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-4 flex flex-col md:flex-row items-center justify-between gap-4 no-print">
-              <div className="relative w-full md:w-72">
-                <Search className="w-4 h-4 absolute left-3.5 top-2.5 text-on-surface-variant" />
-                <input
-                  type="text"
-                  placeholder="Search TC student name, roll, or ID..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface focus:outline-none"
-                />
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setCurrentPage(1);
+                setQueryNonce((n) => n + 1);
+              }}
+              className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-4 flex flex-col md:flex-row items-center justify-between gap-3 no-print"
+            >
+              <div className="flex items-center gap-2 w-full md:w-auto">
+                <div className="relative flex-1 md:w-72">
+                  <Search className="w-4 h-4 absolute left-3.5 top-2.5 text-on-surface-variant" />
+                  <input
+                    type="text"
+                    placeholder="Search TC student name, roll, or ID..."
+                    value={searchTerm}
+                    onChange={(e) => {
+                      setSearchTerm(e.target.value);
+                      setCurrentPage(1);
+                    }}
+                    className="w-full pl-10 pr-4 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold cursor-pointer shrink-0"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Search</span>
+                </button>
               </div>
               <div className="flex items-center gap-3 w-full md:w-auto flex-wrap text-xs">
                 <select
                   value={filterClass || 'all'}
-                  onChange={(e) => setFilterClass(e.target.value === 'all' ? '' : e.target.value)}
+                  onChange={(e) => {
+                    setFilterClass(e.target.value === 'all' ? '' : e.target.value);
+                    setCurrentPage(1);
+                  }}
                   className="px-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-semibold"
                 >
                   <option value="all">All Classes</option>
@@ -1733,24 +1836,46 @@ function StudentsTabInner() {
                   {filteredStudents.length} transferred
                 </span>
               </div>
-            </div>
+            </form>
           ) : (
-            <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-4 flex flex-col md:flex-row items-center justify-between gap-4 no-print">
-              <div className="relative w-full md:w-72">
-                <Search className="w-4 h-4 absolute left-3.5 top-2.5 text-on-surface-variant" />
-                <input
-                  type="text"
-                  placeholder="Search alumni name, roll, or ID..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface focus:outline-none"
-                />
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setCurrentPage(1);
+                setQueryNonce((n) => n + 1);
+              }}
+              className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 p-4 flex flex-col md:flex-row items-center justify-between gap-3 no-print"
+            >
+              <div className="flex items-center gap-2 w-full md:w-auto">
+                <div className="relative flex-1 md:w-72">
+                  <Search className="w-4 h-4 absolute left-3.5 top-2.5 text-on-surface-variant" />
+                  <input
+                    type="text"
+                    placeholder="Search alumni name, roll, or ID..."
+                    value={searchTerm}
+                    onChange={(e) => {
+                      setSearchTerm(e.target.value);
+                      setCurrentPage(1);
+                    }}
+                    className="w-full pl-10 pr-4 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs text-on-surface focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold cursor-pointer shrink-0"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Search</span>
+                </button>
               </div>
 
               <div className="flex items-center gap-3 w-full md:w-auto flex-wrap text-xs">
                 <select
                   value={filterGradYear}
-                  onChange={(e) => setFilterGradYear(e.target.value)}
+                  onChange={(e) => {
+                    setFilterGradYear(e.target.value);
+                    setCurrentPage(1);
+                  }}
                   className="px-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs font-semibold"
                 >
                   <option value="all">All Passing Years</option>
@@ -1763,7 +1888,10 @@ function StudentsTabInner() {
 
                 <select
                   value={filterGroup || 'all'}
-                  onChange={(e) => setFilterGroup(e.target.value)}
+                  onChange={(e) => {
+                    setFilterGroup(e.target.value);
+                    setCurrentPage(1);
+                  }}
                   className="px-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/30 text-xs"
                 >
                   <option value="all">All Groups</option>
@@ -1777,7 +1905,7 @@ function StudentsTabInner() {
                   {filteredStudents.length} alumni
                 </span>
               </div>
-            </div>
+            </form>
           )}
 
           {/* Students Table or Query-First Prompt */}
@@ -1789,19 +1917,11 @@ function StudentsTabInner() {
               <div className="space-y-1 max-w-lg mx-auto">
                 <h3 className="text-base font-bold text-on-surface">
                   {!filterSession
-                    ? 'Select Session / Year, Class, Group & Section to Load Student Directory'
-                    : !filterClass
-                      ? `Select Class for ${filterSession}`
-                      : classHasGroups && !filterGroup
-                        ? `Select Group for ${filterClass}`
-                        : classHasSections && !filterSection
-                          ? `Select Section for ${filterClass}${
-                              classHasGroups ? ` (${filterGroup})` : ''
-                            }`
-                          : `Select Shift for ${filterClass}`}
+                    ? 'Select Academic Year / Session & Click Search'
+                    : `Ready to Load Students for ${filterSession}${filterClass ? ` · ${filterClass}` : ' (All Classes)'}`}
                 </h3>
                 <p className="text-xs text-on-surface-variant">
-                  Start by choosing the Institute Session / Year (School or College), then Class, Group, and Section—or use Find Student above to locate any student immediately by Name, Mobile, or Student ID.
+                  Pick just the <strong>Academic Year / Session</strong> and press <strong>Search</strong> to view and export all students for that year—or narrow down by Class, Group, or Section first.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-semibold">
@@ -1813,55 +1933,38 @@ function StudentsTabInner() {
                   }`}
                 >
                   {filterSession && <CheckCircle2 className="w-3.5 h-3.5" />}
-                  1. Session / Year {filterSession ? `(${filterSession})` : ''}
+                  1. Academic Year * {filterSession ? `(${filterSession})` : ''}
                 </span>
-                <span
-                  className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg border ${
-                    filterClass
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                      : 'bg-surface-container-low text-on-surface-variant border-outline-variant/30'
-                  }`}
-                >
-                  {filterClass && <CheckCircle2 className="w-3.5 h-3.5" />}
-                  2. Class {filterClass ? `(${filterClass})` : ''}
+                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-lg border bg-surface-container-low text-on-surface-variant border-outline-variant/30">
+                  2. Class {filterClass ? `(${filterClass})` : '(Optional)'}
                 </span>
-                {(!filterClass || classHasGroups) && (
-                  <span
-                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg border ${
-                      filterClass && filterGroup
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                        : 'bg-surface-container-low text-on-surface-variant border-outline-variant/30'
-                    }`}
-                  >
-                    {filterClass && filterGroup && <CheckCircle2 className="w-3.5 h-3.5" />}
-                    3. Group {filterGroup ? `(${filterGroup})` : ''}
-                  </span>
-                )}
-                {(!filterClass || classHasSections) && (
-                  <span
-                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg border ${
-                      filterClass && filterSection
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                        : 'bg-surface-container-low text-on-surface-variant border-outline-variant/30'
-                    }`}
-                  >
-                    {filterClass && filterSection && <CheckCircle2 className="w-3.5 h-3.5" />}
-                    4. Section {filterSection ? `(${filterSection})` : ''}
-                  </span>
-                )}
-                {filterClass && hasMultipleShifts && (
-                  <span
-                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg border ${
-                      filterShift
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                        : 'bg-surface-container-low text-on-surface-variant border-outline-variant/30'
-                    }`}
-                  >
-                    {filterShift && <CheckCircle2 className="w-3.5 h-3.5" />}
-                    5. Shift {filterShift ? `(${filterShift})` : ''}
+                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-lg border bg-surface-container-low text-on-surface-variant border-outline-variant/30">
+                  3. Group {filterGroup ? `(${filterGroup})` : '(Optional)'}
+                </span>
+                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-lg border bg-surface-container-low text-on-surface-variant border-outline-variant/30">
+                  4. Section {filterSection ? `(${filterSection})` : '(Optional)'}
+                </span>
+                {showShiftFilter && (
+                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-lg border bg-surface-container-low text-on-surface-variant border-outline-variant/30">
+                    5. Shift {filterShift ? `(${filterShift})` : '(Optional)'}
                   </span>
                 )}
               </div>
+              {filterSession && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={runCohortSearch}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-primary-container hover:bg-primary text-on-primary text-xs font-bold shadow-sm cursor-pointer"
+                  >
+                    <Search className="w-4 h-4" />
+                    <span>
+                      Search {filterSession}
+                      {filterClass ? ` · ${filterClass}` : ' (All Classes)'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="rounded-2xl bg-surface-container-lowest border border-outline-variant/25 overflow-hidden">
@@ -1928,7 +2031,7 @@ function StudentsTabInner() {
                         </td>
                       </tr>
                     ) : (
-                      filteredStudents.map((s) => (
+                      paginatedStudents.map((s) => (
                         <tr key={s.id} className="hover:bg-surface-container-low/40 transition-colors">
                           {(registerView === 'active' || registerView === 'tc') && (
                             <td className="py-2.5 px-3 no-print">
@@ -2151,6 +2254,37 @@ function StudentsTabInner() {
                   </tbody>
                 </table>
               </div>
+              {filteredStudents.length > PAGE_SIZE && (
+                <div className="px-4 py-3 border-t border-outline-variant/15 bg-surface-container-low/40 flex flex-wrap items-center justify-between gap-2 text-xs no-print">
+                  <span className="text-on-surface-variant font-medium tabular-nums">
+                    Showing {(safePage - 1) * PAGE_SIZE + 1}–
+                    {Math.min(safePage * PAGE_SIZE, filteredStudents.length)} of{' '}
+                    <strong>{filteredStudents.length}</strong> students (Export downloads all{' '}
+                    {filteredStudents.length})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 font-semibold hover:bg-surface-container disabled:opacity-40 cursor-pointer"
+                    >
+                      Previous
+                    </button>
+                    <span className="px-2.5 font-mono font-bold tabular-nums">
+                      Page {safePage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-outline-variant/30 font-semibold hover:bg-surface-container disabled:opacity-40 cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </>

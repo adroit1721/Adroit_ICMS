@@ -1250,45 +1250,39 @@ export default function StudentFormView({
               </div>
             )}
 
-            {/* iv*. Shift (Selectable if 2+ shifts active; auto-selected if 1 shift active) */}
-            {!isHidden('shift') && (
+            {/* iv*. Shift (Hidden when institute has only 1 active shift; auto-assigned in background) */}
+            {!isHidden('shift') && hasMultipleShifts && (
               <div>
                 <label className="block font-semibold text-on-surface-variant uppercase mb-1">
                   iv. Shift {isReq('shift') && '*'}
                 </label>
-                {hasMultipleShifts ? (
-                  <select
-                    required={isReq('shift')}
-                    value={formData.shift}
-                    onChange={(e) => {
-                      const nextShift = e.target.value as ShiftType;
-                      setFormData((prev) => ({
-                        ...prev,
-                        shift: nextShift,
-                        rollNumber:
-                          mode === 'add'
-                            ? computeNextRoll(
-                                prev.className,
-                                prev.group,
-                                prev.sectionName,
-                                nextShift
-                              )
-                            : prev.rollNumber,
-                      }));
-                    }}
-                    className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold text-sm"
-                  >
-                    {activeShifts.map((sh) => (
-                      <option key={sh} value={sh}>
-                        {sh} Shift
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="px-3 py-2 rounded-xl bg-secondary-fixed/40 border border-outline-variant/25 font-semibold text-on-secondary-container text-sm">
-                    {activeShifts[0] || 'Morning'} Shift (Auto)
-                  </div>
-                )}
+                <select
+                  required={isReq('shift')}
+                  value={formData.shift}
+                  onChange={(e) => {
+                    const nextShift = e.target.value as ShiftType;
+                    setFormData((prev) => ({
+                      ...prev,
+                      shift: nextShift,
+                      rollNumber:
+                        mode === 'add'
+                          ? computeNextRoll(
+                              prev.className,
+                              prev.group,
+                              prev.sectionName,
+                              nextShift
+                            )
+                          : prev.rollNumber,
+                    }));
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-semibold text-sm"
+                >
+                  {activeShifts.map((sh) => (
+                    <option key={sh} value={sh}>
+                      {sh} Shift
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
 
