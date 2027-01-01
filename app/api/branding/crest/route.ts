@@ -19,12 +19,12 @@ const FALLBACK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64
   <path d="M51 26V39" stroke="#781f00" stroke-width="3" stroke-linecap="round"/>
 </svg>`;
 
-function fallbackSvgResponse(maxAgeSeconds = 60): NextResponse {
+function fallbackSvgResponse(): NextResponse {
   return new NextResponse(FALLBACK_SVG, {
     status: 200,
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
-      'Cache-Control': `public, max-age=${maxAgeSeconds}, stale-while-revalidate=300`,
+      'Cache-Control': 'no-store, max-age=0',
       'X-Crest-Fallback': '1',
     },
   });
@@ -55,7 +55,7 @@ export async function GET(request: Request) {
     const cms = await getServerPublicCmsConfig();
     const crestUrl = resolveBrandCrestUrl(cms);
     if (!crestUrl) {
-      return fallbackSvgResponse(300);
+      return fallbackSvgResponse();
     }
 
     // Serve local relative path safely via same-origin redirect
@@ -79,21 +79,21 @@ export async function GET(request: Request) {
           });
         }
       }
-      return fallbackSvgResponse(60);
+      return fallbackSvgResponse();
     }
 
     let parsed: URL;
     try {
       parsed = new URL(crestUrl);
     } catch {
-      return fallbackSvgResponse(60);
+      return fallbackSvgResponse();
     }
 
     if (
       (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
       isBlockedPrivateHost(parsed.hostname)
     ) {
-      return fallbackSvgResponse(60);
+      return fallbackSvgResponse();
     }
 
     const now = Date.now();
@@ -153,11 +153,11 @@ export async function GET(request: Request) {
           },
         });
       }
-      return fallbackSvgResponse(60);
+      return fallbackSvgResponse();
     } finally {
       clearTimeout(timeoutId);
     }
   } catch {
-    return fallbackSvgResponse(60);
+    return fallbackSvgResponse();
   }
 }

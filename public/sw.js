@@ -1,11 +1,10 @@
-const CACHE_NAME = 'school-erp-shell-v8';
+const CACHE_NAME = 'school-erp-shell-v9';
 const STATIC_ASSETS = [
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
   '/icon.svg',
-  '/api/branding/crest',
 ];
 
 const OFFLINE_HTML = `<!DOCTYPE html>
@@ -59,14 +58,19 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Stale-while-revalidate for school crest & loader assets so branding/loader never flicker or stall
+  // Stale-while-revalidate for school crest & loader assets — match exact URL (including ?v= hash)
+  // and NEVER cache temporary fallback SVG responses (X-Crest-Fallback: 1).
   if (url.pathname === '/api/branding/crest' || url.pathname === '/api/branding/loader-asset') {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
-        const cached = (await cache.match(request)) || (await cache.match(url.pathname));
+        const cached = await cache.match(request);
         const networkPromise = fetch(request)
           .then((response) => {
-            if (response && response.ok) {
+            if (
+              response &&
+              response.ok &&
+              response.headers.get('X-Crest-Fallback') !== '1'
+            ) {
               cache.put(request, response.clone()).catch(() => undefined);
             }
             return response;
@@ -78,7 +82,7 @@ self.addEventListener('fetch', (event) => {
           return cached;
         }
         const net = await networkPromise;
-        return net || caches.match(url.pathname) || new Response('', { status: 503 });
+        return net || new Response('', { status: 503 });
       })
     );
     return;

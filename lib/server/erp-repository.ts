@@ -581,12 +581,16 @@ export async function resetOperationalDataInDb(
   return { clearedCollections: opsToClear };
 }
 
-export async function cleanupCmsRemovedMedia(previousCms: CMSConfig, nextCms: CMSConfig) {
+export async function cleanupCmsRemovedMedia(
+  previousCms: CMSConfig,
+  nextCms: CMSConfig,
+  protectedIds?: Set<string>
+) {
   const oldIds = collectCmsMediaIds(previousCms);
   const newIds = collectCmsMediaIds(nextCms);
   const removed: Array<{ publicId: string }> = [];
   for (const oldId of oldIds) {
-    if (!newIds.has(oldId)) {
+    if (!newIds.has(oldId) && !protectedIds?.has(oldId)) {
       removed.push({ publicId: oldId });
     }
   }

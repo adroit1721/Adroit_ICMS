@@ -1377,14 +1377,16 @@ const cloneSessionStructure = async (params: {
 };
 
 const updateAcademicSessions = async (params: {
-  sessions: AcademicSessionItem[];
+  sessions?: AcademicSessionItem[];
   activeYear?: string;
+  collegeSessions?: AcademicSessionItem[];
 }): Promise<{ ok: boolean; error?: string }> => {
   if (globalState.instituteRules) {
     globalState.instituteRules = {
       ...globalState.instituteRules,
-      academicSessions: params.sessions,
+      ...(params.sessions ? { academicSessions: params.sessions } : {}),
       ...(params.activeYear ? { activeAcademicYear: params.activeYear } : {}),
+      ...(params.collegeSessions ? { collegeSessions: params.collegeSessions } : {}),
     };
     notify();
   }

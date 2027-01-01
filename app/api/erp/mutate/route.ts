@@ -48,6 +48,7 @@ import {
   sanitizeStudentPhotoUrl,
 } from '@/lib/server/admission-billing-service';
 import {
+  collectExamMediaIds,
   collectNoticeMediaEntries,
   collectStudentMediaEntries,
   collectTeacherMediaEntries,
@@ -85,6 +86,7 @@ import {
 import { evaluateSubjectResult } from '@/lib/grading-engine';
 import {
   deduplicateClassesByName,
+  findAcademicClassForContext,
   formatTime12h,
   getActiveSubjectCustomComponents,
   isCollegeClassName,
@@ -1004,7 +1006,30 @@ export async function POST(req: NextRequest) {
           { $set: { cmsConfig: nextCms, updatedAt: new Date().toISOString() } },
           { upsert: true }
         );
-        await cleanupCmsRemovedMedia(currentSettings.cmsConfig, nextCms);
+        const allExams = await db
+          .collection<Exam>(COLLECTIONS.EXAMS)
+          .find(
+            {},
+            {
+              projection: {
+                marksheetBgUrl: 1,
+                marksheetBgPublicId: 1,
+                'marksheetTemplate.pageBackgroundUrl': 1,
+                'marksheetTemplate.pageBackgroundPublicId': 1,
+                'marksheetTemplate.watermarkLogoUrl': 1,
+                'marksheetTemplate.watermarkLogoPublicId': 1,
+                signatories: 1,
+              },
+            }
+          )
+          .toArray();
+        const protectedExamIds = new Set<string>();
+        for (const ex of allExams) {
+          for (const eid of collectExamMediaIds(ex)) {
+            protectedExamIds.add(eid);
+          }
+        }
+        await cleanupCmsRemovedMedia(currentSettings.cmsConfig, nextCms, protectedExamIds);
         invalidatePublicBrandingCache();
         const syncVersion = await bumpSyncVersion(db, 'cms');
         return NextResponse.json({ ok: true, syncVersion });
@@ -1274,6 +1299,36 @@ export async function POST(req: NextRequest) {
         const prevY2 = currentSettings.instituteRules.hscYear2Session || prevY1;
         const y1 = hscYear1Session || prevY1;
         const y2 = hscYear2Session || prevY2;
+        // Preserve both old and new HSC sessions inside the College Session Registry
+        const existingCollegeSessions = Array.isArray(currentSettings.instituteRules.collegeSessions)
+          ? [...currentSettings.instituteRules.collegeSessions]
+          : [];
+        const ensureCollegeSession = (label?: string) => {
+          const clean = String(label || '').trim();
+          if (!clean) return;
+          if (!existingCollegeSessions.some((s) => normalizeCycleKey(s.year) === normalizeCycleKey(clean))) {
+            existingCollegeSessions.push({
+              year: clean,
+              isCurrent: false,
+              status: 'archived',
+              description: `HSC Session ${clean}`,
+            });
+          }
+        };
+        ensureCollegeSession(prevY2);
+        ensureCollegeSession(prevY1);
+        ensureCollegeSession(y2);
+        ensureCollegeSession(y1);
+        const syncedCollegeSessions = existingCollegeSessions.map((s) => {
+          const key = normalizeCycleKey(s.year);
+          const isCurrent =
+            (y1 && key === normalizeCycleKey(y1)) || (y2 && key === normalizeCycleKey(y2));
+          return {
+            ...s,
+            isCurrent: Boolean(isCurrent),
+            status: isCurrent ? ('active' as const) : s.status === 'active' ? ('archived' as const) : s.status,
+          };
+        });
         await settingsCol.updateOne(
           { _id: 'primary' },
           {
@@ -1281,6 +1336,7 @@ export async function POST(req: NextRequest) {
               'instituteRules.hscYear1Session': y1,
               'instituteRules.hscYear2Session': y2,
               'instituteRules.activeCollegeSession': y1,
+              'instituteRules.collegeSessions': syncedCollegeSessions,
               updatedAt: new Date().toISOString(),
             },
           }
@@ -2525,12 +2581,20 @@ export async function POST(req: NextRequest) {
         const targetClass = String(payload.targetClass || '');
         const targetSection = String(payload.targetSection || '');
         const col = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
-        const [settings, targetClsObj, allStudents] = await Promise.all([
+        const [settings, matchingTargetClasses, allStudents] = await Promise.all([
           ensureSettingsDoc(db),
-          db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).findOne({ name: targetClass }),
+          db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).find({ name: targetClass }).toArray(),
           col.find({}).toArray(),
         ]);
-        const nextCycle = resolveDefaultBatchCycle(targetClass, settings.instituteRules, targetClsObj || undefined);
+        const targetClsObj = findAcademicClassForContext(
+          matchingTargetClasses,
+          targetClass,
+          String(payload.targetCycle || payload.targetAcademicYear || '').trim() || undefined,
+          settings.instituteRules
+        );
+        const nextCycle =
+          String(payload.targetCycle || payload.targetAcademicYear || '').trim() ||
+          resolveDefaultBatchCycle(targetClass, settings.instituteRules, targetClsObj || undefined);
         let maxRoll = allStudents
           .filter(
             (s) =>
@@ -2568,18 +2632,45 @@ export async function POST(req: NextRequest) {
         const graduatedYear = String(payload.graduatedYear || '').trim();
         const graduatedWing = payload.graduatedWing === 'HSC' ? 'HSC' : 'SSC';
         const settings = await ensureSettingsDoc(db);
-        const yearVal = graduatedYear || settings.instituteRules.activeAcademicYear || getTodayDateBD().slice(0, 4);
-        await db.collection<StoredStudent>(COLLECTIONS.STUDENTS).updateMany(
-          { id: { $in: studentIds } },
-          {
-            $set: {
-              status: 'Alumni',
-              graduatedYear: yearVal,
-              graduatedWing,
-              updatedAt: new Date().toISOString(),
-            },
+        const col = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
+        const nowIso = new Date().toISOString();
+
+        if (graduatedWing === 'HSC' && !graduatedYear) {
+          // Preserve each HSC student's two-year batchCycle (e.g. 2025–2026) instead of overwriting with School year
+          const hscFallback =
+            settings.instituteRules.hscYear2Session ||
+            settings.instituteRules.activeCollegeSession ||
+            settings.instituteRules.activeAcademicYear ||
+            getTodayDateBD().slice(0, 4);
+          const targetDocs = await col.find({ id: { $in: studentIds } }).toArray();
+          for (const stu of targetDocs) {
+            await col.updateOne(
+              { id: stu.id },
+              {
+                $set: {
+                  status: 'Alumni',
+                  graduatedYear: String(stu.batchCycle || '').trim() || hscFallback,
+                  graduatedWing: 'HSC',
+                  updatedAt: nowIso,
+                },
+              }
+            );
           }
-        );
+        } else {
+          const yearVal =
+            graduatedYear || settings.instituteRules.activeAcademicYear || getTodayDateBD().slice(0, 4);
+          await col.updateMany(
+            { id: { $in: studentIds } },
+            {
+              $set: {
+                status: 'Alumni',
+                graduatedYear: yearVal,
+                graduatedWing,
+                updatedAt: nowIso,
+              },
+            }
+          );
+        }
         const syncVersion = await bumpSyncVersion(db, 'students');
         return NextResponse.json({ ok: true, syncVersion });
       }
@@ -2840,12 +2931,20 @@ export async function POST(req: NextRequest) {
       case 'updateAcademicSessions': {
         const sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
         const activeYear = payload.activeYear ? String(payload.activeYear).trim() : undefined;
+        const collegeSessions = Array.isArray(payload.collegeSessions)
+          ? payload.collegeSessions
+          : undefined;
         const updateDoc: Record<string, unknown> = {
-          'instituteRules.academicSessions': sessions,
           updatedAt: new Date().toISOString(),
         };
+        if (payload.sessions !== undefined) {
+          updateDoc['instituteRules.academicSessions'] = sessions;
+        }
         if (activeYear) {
           updateDoc['instituteRules.activeAcademicYear'] = activeYear;
+        }
+        if (collegeSessions) {
+          updateDoc['instituteRules.collegeSessions'] = collegeSessions;
         }
         await settingsCol.updateOne({ _id: 'primary' }, { $set: updateDoc });
         const syncVersion = await bumpSyncVersion(db, 'rules');

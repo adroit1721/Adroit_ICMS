@@ -11,7 +11,7 @@ import {
   Student,
   StudentReAdmissionState,
 } from '@/lib/types';
-import { resolveDefaultBatchCycle } from '@/lib/academic-helpers';
+import { findAcademicClassForContext, resolveDefaultBatchCycle } from '@/lib/academic-helpers';
 
 export function normalizeAcademicCycle(value?: string): string {
   return String(value || '')
@@ -70,9 +70,9 @@ export async function promoteStudentsBetweenAcademicYears(
   }
 
   const col = db.collection<StoredStudent>(COLLECTIONS.STUDENTS);
-  const [settings, targetClsObj, allStudents] = await Promise.all([
+  const [settings, matchingClasses, allStudents] = await Promise.all([
     ensureSettingsDoc(db),
-    db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).findOne({ name: targetClass }),
+    db.collection<AcademicClass>(COLLECTIONS.ACADEMIC_CLASSES).find({ name: targetClass }).toArray(),
     col.find({}).toArray(),
   ]);
 
@@ -81,8 +81,16 @@ export async function promoteStudentsBetweenAcademicYears(
     settings.instituteRules.activeAcademicYear ||
     String(new Date().getFullYear());
 
+  const requestedTargetCycle = String(p.targetAcademicYear || p.targetCycle || '').trim();
+  const targetClsObj = findAcademicClassForContext(
+    matchingClasses,
+    targetClass,
+    requestedTargetCycle || undefined,
+    settings.instituteRules
+  );
+
   const targetAcademicYear =
-    String(p.targetAcademicYear || p.targetCycle || '').trim() ||
+    requestedTargetCycle ||
     resolveDefaultBatchCycle(targetClass, settings.instituteRules, targetClsObj || undefined);
 
   const normSourceCycle = normalizeAcademicCycle(sourceAcademicYear);

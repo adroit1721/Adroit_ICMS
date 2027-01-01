@@ -88,7 +88,68 @@ export function getInstituteAcademicSessions(rules?: InstituteRules | null): Aca
   }
 
   return Array.from(byYear.values()).sort((a, b) =>
-    b.year.localeCompare(a.year, undefined, { numeric: true })
+    a.year.localeCompare(b.year, undefined, { numeric: true })
+  );
+}
+
+export function getInstituteCollegeSessions(rules?: InstituteRules | null): AcademicSessionItem[] {
+  const y1 = String(rules?.hscYear1Session || rules?.activeCollegeSession || '').trim();
+  const y2 = String(rules?.hscYear2Session || '').trim();
+  const rawList = Array.isArray(rules?.collegeSessions) ? rules.collegeSessions : [];
+  const bySession = new Map<string, AcademicSessionItem>();
+
+  const parseStartYear = (label: string) => {
+    const m = label.match(/(\d{4})/);
+    return m ? Number(m[1]) : 0;
+  };
+  const activeMaxStart = Math.max(parseStartYear(y1), parseStartYear(y2));
+
+  const upsert = (label: string, base?: Partial<AcademicSessionItem>) => {
+    const clean = String(label || '').trim();
+    if (!clean) return;
+    const isYr1 = Boolean(y1 && normalizeCycleKey(clean) === normalizeCycleKey(y1));
+    const isYr2 = Boolean(y2 && normalizeCycleKey(clean) === normalizeCycleKey(y2));
+    const isCurrent = isYr1 || isYr2;
+    const startYr = parseStartYear(clean);
+    const status: AcademicSessionItem['status'] = isCurrent
+      ? 'active'
+      : activeMaxStart > 0 && startYr > activeMaxStart
+      ? 'upcoming'
+      : 'archived';
+    const roleDesc =
+      isYr1 && isYr2
+        ? 'HSC 1st & 2nd Year'
+        : isYr1
+        ? 'Class 11 • HSC 1st Year'
+        : isYr2
+        ? 'Class 12 • HSC 2nd Year'
+        : base?.description || `HSC Session ${clean}`;
+    bySession.set(normalizeCycleKey(clean), {
+      year: clean,
+      isCurrent,
+      status,
+      description: roleDesc,
+    });
+  };
+
+  for (const item of rawList) {
+    if (item?.year) upsert(item.year, item);
+  }
+  if (y2) upsert(y2);
+  if (y1) upsert(y1);
+
+  if (bySession.size === 0) {
+    const curYear = Number(
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka', year: 'numeric' }).format(
+        new Date()
+      )
+    );
+    upsert(`${curYear - 1}–${curYear}`);
+    upsert(`${curYear}–${curYear + 1}`);
+  }
+
+  return Array.from(bySession.values()).sort((a, b) =>
+    a.year.localeCompare(b.year, undefined, { numeric: true })
   );
 }
 
@@ -99,21 +160,26 @@ export function resolveDefaultBatchCycle(
 ): string {
   const explicit = String(clsObj?.activeCycle || clsObj?.intakeYear || '').trim();
   if (explicit) return explicit;
+  const currentYearBD = Number(
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka', year: 'numeric' }).format(
+      new Date()
+    )
+  );
   if (isCollegeClassName(className)) {
     if (isHscYear2ClassName(className)) {
       return (
         String(rules?.hscYear2Session || '').trim() ||
         String(rules?.activeCollegeSession || '').trim() ||
-        '2025-2026'
+        `${currentYearBD - 1}–${currentYearBD}`
       );
     }
     return (
       String(rules?.hscYear1Session || '').trim() ||
       String(rules?.activeCollegeSession || '').trim() ||
-      '2025-2026'
+      `${currentYearBD}–${currentYearBD + 1}`
     );
   }
-  return String(rules?.activeAcademicYear || new Date().getFullYear()).trim();
+  return String(rules?.activeAcademicYear || currentYearBD).trim();
 }
 
 export function resolveClassEffectiveCycle(
@@ -830,7 +896,7 @@ export function getAvailableAdmissionSessions(
     });
   }
   return Array.from(byYear.values()).sort((a, b) =>
-    b.year.localeCompare(a.year, undefined, { numeric: true })
+    a.year.localeCompare(b.year, undefined, { numeric: true })
   );
 }
 

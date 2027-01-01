@@ -36,6 +36,7 @@ import {
   getEffectiveConversionPercent,
   getEffectiveSectionsForClassGroup,
   getInstituteAcademicSessions,
+  getInstituteCollegeSessions,
   getPeriodParallelSessions,
   getSubjectGroups,
   getWingVisibility,
@@ -416,6 +417,7 @@ function AcademicsSetupTabInner() {
   // --- SUB-TAB 2: CLASS MODAL STATE ---
   const [editingClass, setEditingClass] = useState<AcademicClass | null>(null);
   const [newSessionYear, setNewSessionYear] = useState('');
+  const [newCollegeSession, setNewCollegeSession] = useState('');
   const [cloneFromYear, setCloneFromYear] = useState(
     instituteRules.activeAcademicYear || CURRENT_YEAR_BD
   );
@@ -3545,18 +3547,20 @@ function AcademicsSetupTabInner() {
                 {(rulesDraft.enabledWings?.school ?? true) && (
                   <div>
                     <label className="block font-semibold text-on-surface-variant mb-1">
-                      Default School Year (Class 1–10)
+                      Active School Year (Class 1–10)
                     </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={rulesDraft.activeAcademicYear}
-                        onChange={(e) =>
-                          setRulesDraft({ ...rulesDraft, activeAcademicYear: e.target.value })
-                        }
-                        placeholder={`e.g. ${CURRENT_YEAR_BD}`}
-                        className="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/30 font-mono font-bold text-sm"
-                      />
+                    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono font-extrabold text-base text-emerald-950">
+                          {rulesDraft.activeAcademicYear || CURRENT_YEAR_BD}
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white uppercase tracking-wider">
+                          Active
+                        </span>
+                        <span className="text-[11px] text-emerald-900/80 truncate hidden sm:inline">
+                          Controlled by clicking &ldquo;Activate&rdquo; in the Year Registry below
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
@@ -3565,8 +3569,8 @@ function AcademicsSetupTabInner() {
                             `Synced Academic Year "${rulesDraft.activeAcademicYear}" to all school classes.`
                           );
                         }}
-                        className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 font-bold whitespace-nowrap cursor-pointer"
-                        title="Apply to all Academic Year classes (Class 1–10)"
+                        className="px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                        title="Apply active year to all Academic Year classes (Class 1–10)"
                       >
                         Sync 1–10
                       </button>
@@ -3708,11 +3712,16 @@ function AcademicsSetupTabInner() {
                 )}
 
                 {(rulesDraft.enabledWings?.college ?? true) && (
-                  <div className="p-3.5 rounded-xl bg-surface-container-low border border-outline-variant/25 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-on-surface">
-                        College / HSC Running Sessions (Separate Year Cohorts)
-                      </span>
+                  <div className="p-4 rounded-xl bg-surface-container-low border border-outline-variant/30 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-outline-variant/20 pb-3">
+                      <div>
+                        <span className="font-bold text-on-surface block text-xs uppercase tracking-wider">
+                          College / HSC Sessions &amp; Archive Registry
+                        </span>
+                        <span className="text-[11px] text-on-surface-variant">
+                          Track Class 11 (1st Year), Class 12 (2nd Year), upcoming intakes, and past archived HSC sessions chronologically. Graduating HSC students automatically keep their session label.
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
@@ -3724,47 +3733,167 @@ function AcademicsSetupTabInner() {
                           syncCollegeSessionsToClasses(y1, y2);
                           showToast(`Synced Class 11 (${y1}) and Class 12 (${y2}) HSC sessions.`);
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-bold whitespace-nowrap cursor-pointer"
+                        className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
                       >
                         Sync XI &amp; XII
                       </button>
                     </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block font-semibold text-on-surface-variant mb-1">
-                          Class 11 Session (HSC 1st Year)
-                        </label>
-                        <input
-                          type="text"
-                          value={rulesDraft.hscYear1Session ?? rulesDraft.activeCollegeSession}
-                          onChange={(e) =>
-                            setRulesDraft({
-                              ...rulesDraft,
-                              hscYear1Session: e.target.value,
-                              activeCollegeSession: e.target.value,
-                            })
-                          }
-                          placeholder={`e.g. ${HSC_YEAR1_SESSION_BD}`}
-                          className="w-full px-3 py-2 rounded-xl bg-white border border-outline-variant/30 font-mono font-bold text-sm"
-                        />
+                      <div className="p-3 rounded-xl bg-white border border-indigo-200/80 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="block text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
+                            Class 11 (HSC 1st Year)
+                          </span>
+                          <span className="font-mono font-extrabold text-sm text-indigo-950">
+                            {rulesDraft.hscYear1Session || rulesDraft.activeCollegeSession || HSC_YEAR1_SESSION_BD}
+                          </span>
+                        </div>
+                        <span className="text-[9px] font-bold px-2 py-0.5 rounded bg-indigo-600 text-white uppercase tracking-wider">
+                          Active XI
+                        </span>
                       </div>
-                      <div>
-                        <label className="block font-semibold text-on-surface-variant mb-1">
-                          Class 12 Session (HSC 2nd Year)
-                        </label>
-                        <input
-                          type="text"
-                          value={rulesDraft.hscYear2Session ?? HSC_YEAR2_SESSION_BD}
-                          onChange={(e) =>
-                            setRulesDraft({
-                              ...rulesDraft,
-                              hscYear2Session: e.target.value,
-                            })
-                          }
-                          placeholder={`e.g. ${HSC_YEAR2_SESSION_BD}`}
-                          className="w-full px-3 py-2 rounded-xl bg-white border border-outline-variant/30 font-mono font-bold text-sm"
-                        />
+                      <div className="p-3 rounded-xl bg-white border border-emerald-200/80 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="block text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
+                            Class 12 (HSC 2nd Year)
+                          </span>
+                          <span className="font-mono font-extrabold text-sm text-emerald-950">
+                            {rulesDraft.hscYear2Session || HSC_YEAR2_SESSION_BD}
+                          </span>
+                        </div>
+                        <span className="text-[9px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white uppercase tracking-wider">
+                          Active XII
+                        </span>
                       </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <span className="text-[10px] font-bold text-on-surface-variant uppercase tracking-wider block">
+                        Configured HSC Sessions (Oldest → Newest)
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {getInstituteCollegeSessions(rulesDraft).map((sess) => {
+                          const y1 = rulesDraft.hscYear1Session || rulesDraft.activeCollegeSession || '';
+                          const y2 = rulesDraft.hscYear2Session || '';
+                          const isXi = Boolean(y1 && normalizeCycleKey(sess.year) === normalizeCycleKey(y1));
+                          const isXii = Boolean(y2 && normalizeCycleKey(sess.year) === normalizeCycleKey(y2));
+                          return (
+                            <div
+                              key={sess.year}
+                              className={`p-3 rounded-xl border space-y-2 ${
+                                isXi
+                                  ? 'bg-indigo-50/70 border-indigo-300'
+                                  : isXii
+                                  ? 'bg-emerald-50/70 border-emerald-300'
+                                  : 'bg-surface-container border-outline-variant/20'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono font-extrabold text-sm text-on-surface">
+                                  {sess.year}
+                                </span>
+                                {isXi ? (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-600 text-white uppercase tracking-wider">
+                                    Active XI
+                                  </span>
+                                ) : isXii ? (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-600 text-white uppercase tracking-wider">
+                                    Active XII
+                                  </span>
+                                ) : sess.status === 'upcoming' ? (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 uppercase tracking-wider">
+                                    Upcoming
+                                  </span>
+                                ) : (
+                                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 uppercase tracking-wider">
+                                    Archived
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {!isXi && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const nextList = getInstituteCollegeSessions(rulesDraft);
+                                      setRulesDraft({
+                                        ...rulesDraft,
+                                        hscYear1Session: sess.year,
+                                        activeCollegeSession: sess.year,
+                                        collegeSessions: nextList,
+                                      });
+                                      await updateAcademicSessions({ collegeSessions: nextList });
+                                      syncCollegeSessionsToClasses(sess.year, y2 || HSC_YEAR2_SESSION_BD);
+                                      showToast(`Assigned "${sess.year}" as active Class 11 (HSC 1st Year).`);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-white hover:bg-indigo-50 border border-outline-variant/30 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Set XI
+                                  </button>
+                                )}
+                                {!isXii && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const nextList = getInstituteCollegeSessions(rulesDraft);
+                                      setRulesDraft({
+                                        ...rulesDraft,
+                                        hscYear2Session: sess.year,
+                                        collegeSessions: nextList,
+                                      });
+                                      await updateAcademicSessions({ collegeSessions: nextList });
+                                      syncCollegeSessionsToClasses(y1 || HSC_YEAR1_SESSION_BD, sess.year);
+                                      showToast(`Assigned "${sess.year}" as active Class 12 (HSC 2nd Year).`);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-white hover:bg-emerald-50 border border-outline-variant/30 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Set XII
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-outline-variant/15 flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder={`Add HSC Session (e.g. ${HSC_YEAR1_SESSION_BD})`}
+                        value={newCollegeSession}
+                        onChange={(e) => setNewCollegeSession(e.target.value)}
+                        className="px-3 py-1.5 rounded-xl bg-white border border-outline-variant/30 text-xs font-mono font-bold w-60"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const label = newCollegeSession.trim();
+                          if (!label) return;
+                          const existing = getInstituteCollegeSessions(rulesDraft);
+                          if (existing.some((s) => normalizeCycleKey(s.year) === normalizeCycleKey(label))) {
+                            showToast(`HSC session "${label}" already exists.`);
+                            return;
+                          }
+                          const updated: AcademicSessionItem[] = [
+                            ...existing,
+                            {
+                              year: label,
+                              isCurrent: false,
+                              status: 'upcoming',
+                              description: `HSC Session ${label}`,
+                            },
+                          ];
+                          setRulesDraft({ ...rulesDraft, collegeSessions: updated });
+                          await updateAcademicSessions({ collegeSessions: updated });
+                          setNewCollegeSession('');
+                          showToast(`Added HSC Session "${label}" to registry.`);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant/30 text-xs font-bold cursor-pointer"
+                      >
+                        Add HSC Session
+                      </button>
                     </div>
                   </div>
                 )}

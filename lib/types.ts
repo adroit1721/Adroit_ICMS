@@ -715,6 +715,7 @@ export interface InstituteRules {
   activeAcademicYear: string;
   academicSessions?: AcademicSessionItem[];
   activeCollegeSession: string;
+  collegeSessions?: AcademicSessionItem[];
   hscYear1Session?: string;
   hscYear2Session?: string;
   workingDays: string[];

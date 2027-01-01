@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useERPStore } from '@/lib/store';
 import {
   CMSConfig,
@@ -46,6 +46,12 @@ const CMS_TABS: Array<{ id: CmsSectionTab; label: string; icon: typeof LayoutTem
   { id: 'footer', label: '6. Footer', icon: PanelBottom },
 ];
 
+let cmsIdCounter = 0;
+function makeCmsId(prefix: string): string {
+  cmsIdCounter += 1;
+  return `${prefix}-${Date.now()}-${cmsIdCounter}`;
+}
+
 export default function CMSTab() {
   const { isHydrated } = useERPStore();
   return <CMSTabInner key={isHydrated ? 'hydrated' : 'ssr'} />;
@@ -55,13 +61,14 @@ function CMSTabInner() {
   const {
     state,
     dbStatus,
+    shellCounts,
     updateCMSConfig,
     toggleAdmissionBadge,
     toggleResultsBadge,
     addNotice,
     deleteNotice,
   } = useERPStore();
-  const { cmsConfig, notices, students, teachers } = state;
+  const { cmsConfig, notices, students, teachers, publicStats } = state;
 
   const [activeTab, setActiveTab] = useState<CmsSectionTab>('header');
   const [draft, setDraft] = useState<CMSConfig>(() => ({
@@ -115,20 +122,91 @@ function CMSTabInner() {
   // Alumni add state
   const [newAlum, setNewAlum] = useState({ name: '', batch: '', achievement: '' });
 
-  const commitDraft = (next: CMSConfig) => {
-    setDraft(next);
-    updateCMSConfig({
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDraftRef = useRef<CMSConfig | null>(null);
+
+  const buildCmsPayload = (next: CMSConfig): CMSConfig => {
+    const liveStudents =
+      shellCounts.activeStudents || publicStats?.activeStudents || students.length;
+    const liveTeachers =
+      shellCounts.totalTeachers || publicStats?.totalTeachers || teachers.length;
+    return {
       ...next,
       stats: {
-        enrolledStudents: `${students.length}+ (Live DB)`,
-        certifiedFaculty: `${teachers.length}+ (Live DB)`,
+        enrolledStudents:
+          liveStudents > 0 ? `${liveStudents}+ (Live DB)` : next.stats.enrolledStudents,
+        certifiedFaculty:
+          liveTeachers > 0 ? `${liveTeachers}+ (Live DB)` : next.stats.certifiedFaculty,
         alumniNetwork: next.stats.alumniNetwork,
       },
+    };
+  };
+
+  const flushPendingSave = (override?: CMSConfig) => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const target = override ?? pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    if (target) {
+      updateCMSConfig(buildCmsPayload(target));
+    }
+  };
+
+  // Flush unsaved debounced edits cleanly on unmount so changes aren't lost
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (pendingDraftRef.current) {
+        updateCMSConfig(buildCmsPayload(pendingDraftRef.current));
+        pendingDraftRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Keep quick-toggle flags in sync when changed via toggleAdmissionBadge/toggleResultsBadge or another tab
+  useEffect(() => {
+    setDraft((prev) => {
+      if (
+        prev.isAdmissionOpen === cmsConfig.isAdmissionOpen &&
+        prev.isResultsPublished === cmsConfig.isResultsPublished &&
+        prev.isEmergencyAlert === cmsConfig.isEmergencyAlert &&
+        prev.emergencyAlertText === cmsConfig.emergencyAlertText
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        isAdmissionOpen: cmsConfig.isAdmissionOpen,
+        isResultsPublished: cmsConfig.isResultsPublished,
+        isEmergencyAlert: cmsConfig.isEmergencyAlert,
+        emergencyAlertText: cmsConfig.emergencyAlertText,
+      };
     });
+  }, [
+    cmsConfig.isAdmissionOpen,
+    cmsConfig.isResultsPublished,
+    cmsConfig.isEmergencyAlert,
+    cmsConfig.emergencyAlertText,
+  ]);
+
+  const commitDraft = (next: CMSConfig) => {
+    setDraft(next);
+    pendingDraftRef.current = next;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    // Debounce saves so clearing an input field momentarily never deletes active Cloudinary assets
+    saveTimerRef.current = setTimeout(() => {
+      flushPendingSave();
+    }, 600);
   };
 
   const handleSaveAll = () => {
-    commitDraft(draft);
+    flushPendingSave(draft);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
   };
@@ -142,7 +220,7 @@ function CMSTabInner() {
   const handleAddNavItem = () => {
     if (!newNavLabel.trim() || !newNavHref.trim()) return;
     const item: NavbarMenuItem = {
-      id: `nav-${Date.now()}`,
+      id: makeCmsId('nav'),
       label: newNavLabel.trim(),
       href: newNavHref.trim(),
       icon: newNavIcon || undefined,
@@ -169,7 +247,7 @@ function CMSTabInner() {
     const updatedSlides = [
       ...draft.heroSlides,
       {
-        id: `slide-${Date.now()}`,
+        id: makeCmsId('slide'),
         imageUrl: newSlideImg.trim(),
         imagePublicId: newSlideImg.trim() ? newSlidePublicId || undefined : undefined,
         title: newSlideTitle.trim(),
@@ -213,7 +291,7 @@ function CMSTabInner() {
   const extraCards = draft.extraLeadershipCards || [];
   const handleAddLeadershipCard = () => {
     const created: LeadershipCard = {
-      id: `lead-${Date.now()}`,
+      id: makeCmsId('lead'),
       sectionTitle: 'Message from the Vice Principal',
       name: 'Vice Principal Name',
       designation: 'Vice Principal (Academic)',
@@ -235,7 +313,7 @@ function CMSTabInner() {
   const handleAddSmcMember = () => {
     if (!newSmc.name.trim() || !newSmc.designation.trim()) return;
     const created: CommitteeMember = {
-      id: `smc-${Date.now()}`,
+      id: makeCmsId('smc'),
       name: newSmc.name.trim(),
       designation: newSmc.designation.trim(),
       mobile: newSmc.mobile.trim() || '—',
@@ -250,7 +328,7 @@ function CMSTabInner() {
   const handleAddCustomSection = () => {
     if (!newSectionTitle.trim()) return;
     const created: CustomAboutSection = {
-      id: `sec-${Date.now()}`,
+      id: makeCmsId('sec'),
       title: newSectionTitle.trim(),
       subtitle: 'Institutional Committee',
       description: newSectionDesc.trim(),
@@ -272,7 +350,7 @@ function CMSTabInner() {
             members: [
               ...sec.members,
               {
-                id: `mem-${Date.now()}`,
+                id: makeCmsId('mem'),
                 name: entry.name.trim(),
                 designation: entry.designation.trim(),
                 mobile: entry.mobile?.trim() || '—',
@@ -294,9 +372,9 @@ function CMSTabInner() {
   const handleAddFooterCol = () => {
     if (!newFooterColTitle.trim()) return;
     const newCol: FooterColumn = {
-      id: `fcol-${Date.now()}`,
+      id: makeCmsId('fcol'),
       title: newFooterColTitle.trim(),
-      links: [{ id: `fl-${Date.now()}`, label: 'Sample Link', href: '/', icon: 'Globe' }],
+      links: [{ id: makeCmsId('fl'), label: 'Sample Link', href: '/', icon: 'Globe' }],
     };
     commitDraft({ ...draft, footerColumns: [...footerCols, newCol] });
     setNewFooterColTitle('');

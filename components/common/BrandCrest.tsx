@@ -20,6 +20,15 @@ function hashCrestKey(input: string): string {
   return (hash >>> 0).toString(36);
 }
 
+function isDirectCdnUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname === 'res.cloudinary.com';
+  } catch {
+    return false;
+  }
+}
+
 export default function BrandCrest({
   crestUrl,
   schoolName = 'Institute Crest',
@@ -29,15 +38,26 @@ export default function BrandCrest({
 }: BrandCrestProps) {
   const normalized = (crestUrl || '').trim();
   const isRemoteHttp = /^https?:\/\//i.test(normalized);
-  const resolvedSrc = !normalized
+  const proxySrc = isRemoteHttp ? `/api/branding/crest?v=${hashCrestKey(normalized)}` : '';
+  const primarySrc = !normalized
     ? ''
+    : isDirectCdnUrl(normalized)
+    ? normalized
     : isRemoteHttp
-    ? `/api/branding/crest?v=${hashCrestKey(normalized)}`
+    ? proxySrc
     : normalized;
 
-  const [failedSrc, setFailedSrc] = useState<string>('');
+  const [errorState, setErrorState] = useState<{ src: string; triedProxy: boolean } | null>(null);
+  const sameSourceError = errorState && errorState.src === primarySrc ? errorState : null;
+  const usingFallbackProxy = Boolean(
+    sameSourceError && isDirectCdnUrl(normalized) && !sameSourceError.triedProxy && proxySrc
+  );
+  const activeSrc = usingFallbackProxy ? proxySrc : primarySrc;
+  const permanentlyFailed = Boolean(
+    sameSourceError && (!isDirectCdnUrl(normalized) || sameSourceError.triedProxy)
+  );
 
-  if (!resolvedSrc || failedSrc === resolvedSrc) {
+  if (!activeSrc || permanentlyFailed) {
     return (
       <div className={fallbackClassName} aria-label={schoolName}>
         <GraduationCap className={fallbackIconClassName} />
@@ -47,12 +67,18 @@ export default function BrandCrest({
 
   return (
     <img
-      key={resolvedSrc}
-      src={resolvedSrc}
+      key={activeSrc}
+      src={activeSrc}
       alt={schoolName}
       className={className}
       referrerPolicy="no-referrer"
-      onError={() => setFailedSrc(resolvedSrc)}
+      onError={() => {
+        if (isDirectCdnUrl(normalized) && !usingFallbackProxy) {
+          setErrorState({ src: primarySrc, triedProxy: false });
+        } else {
+          setErrorState({ src: primarySrc, triedProxy: true });
+        }
+      }}
     />
   );
 }
